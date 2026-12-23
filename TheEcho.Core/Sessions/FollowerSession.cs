@@ -109,7 +109,7 @@ public sealed class FollowerSession
 
     private void ReceiveWelcome(Message message)
     {
-        if (this.Phase != LocalPhase.Disconnected)
+        if (this.Phase is not (LocalPhase.Disconnected or LocalPhase.Faulted))
             return;
 
         if (string.IsNullOrEmpty(message.Error) && message.Peer is not null)
@@ -117,7 +117,13 @@ public sealed class FollowerSession
 
         this.Phase = string.IsNullOrEmpty(message.Error) ? LocalPhase.Connected : LocalPhase.Faulted;
         if (!string.IsNullOrEmpty(message.Error))
+        {
             this.LatestReport = new StateReport { Phase = LocalPhase.Faulted, Error = message.Error };
+        }
+        else
+        {
+            this.LatestReport = new StateReport { Phase = LocalPhase.Connected };
+        }
     }
 
     private async Task ReceiveConfigAsync(Message message, CancellationToken cancellationToken)

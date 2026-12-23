@@ -162,6 +162,19 @@ public sealed class LeaderSessionTests
     }
 
     [Fact]
+    public async Task SetTargetRunsBeforeStart_UpdatesConfig_AndRejectsAfterStart()
+    {
+        var rig = new Rig(targetRuns: 1);
+        await rig.ConnectArmedAsync();
+
+        rig.Session.SetTargetRunsBeforeStart(3);
+        SessionConfig config = await rig.Session.StartAsync();
+
+        Assert.Equal(3, config.TargetRuns);
+        Assert.Throws<InvalidOperationException>(() => rig.Session.SetTargetRunsBeforeStart(4));
+    }
+
+    [Fact]
     public async Task Hello_DuplicateFullOrVersionMismatch_Rejected()
     {
         var rig = new Rig();

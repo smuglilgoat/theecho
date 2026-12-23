@@ -1,0 +1,843 @@
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Plugin.Services;
+using ECommons.DalamudServices;
+using TheEcho.Core.Sessions;
+using TheEcho.Core.Sync;
+using TheEcho.Local;
+
+namespace TheEcho.Sync;
+
+public enum EchoRole
+{
+    None,
+    Leader,
+    Follower,
+}
+
+/// <summary>
+/// Wires the pure session state machines and pipe transports to the local
+/// Dalamud/AutoDuty/addon layer. Every method must run on the framework thread
+/// (the framework pump delivers transport callbacks there).
+/// </summary>
+public sealed class EchoRuntime : IDisposable
+{
+    private const uint TargetTerritory = GameStateReader.PraetoriumTerritory;
+    private const int TargetLoopsPerQueue = 1;
+
+    private readonly IPluginLog log;
+    private readonly AutoDutyClient autoDuty;
+    private readonly GameStateReader stateReader;
+    private readonly AddonActions addons;
+    private readonly FrameworkPump pump;
+    private readonly LeaderHostAdapter leaderHost;
+    private readonly FollowerHostAdapter followerHost;
+    private readonly Dictionary<string, PeerInfo> knownPeers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> nextInviteUtc = new(StringComparer.Ordinal);
+
+    private EchoRole role;
+    private string groupName = PipeNames.DefaultGroup;
+    private string pipeName = PipeNames.ForGroup(PipeNames.DefaultGroup);
+    private PipeLeaderTransport? leaderTransport;
+    private PipeFollowerTransport? followerTransport;
+    private LeaderSession? leaderSession;
+    private FollowerSession? followerSession;
+    private PeerInfo? selfPeer;
+    private int targetRuns = 1;
+    private bool armRequested;
+    private bool overridesApplied;
+    private bool leaderPrepared;
+    private string? leaderPrepareError;
+    private string? leaderRunError;
+    private bool leaderStopCompleted;
+    private bool followerStopCompleted;
+    private bool acceptInvitesActive;
+    private DateTime nextLeavePartyUtc = DateTime.MinValue;
+    private DateTime lastPollUtc = DateTime.MinValue;
+    private DateTime lastAddonUtc = DateTime.MinValue;
+    private bool disposed;
+
+    public EchoRuntime(
+        IPluginLog log,
+        AutoDutyClient autoDuty,
+        GameStateReader stateReader,
+        AddonActions addons)
+    {
+        this.log = log ?? throw new ArgumentNullException(nameof(log));
+        this.autoDuty = autoDuty ?? throw new ArgumentNullException(nameof(autoDuty));
+        this.stateReader = stateReader ?? throw new ArgumentNullException(nameof(stateReader));
+        this.addons = addons ?? throw new ArgumentNullException(nameof(addons));
+        this.pump = new FrameworkPump(ex =>
+        {
+            this.LastError = ex.Message;
+            this.log.Error($"Echo pump callback failed: {ex}");
+        });
+        this.leaderHost = new LeaderHostAdapter(this);
+        this.followerHost = new FollowerHostAdapter(this);
+    }
+
+    public EchoRole Role => this.role;
+    public string GroupName => this.groupName;
+    public int TargetRuns => this.targetRuns;
+    public LeaderSession? Leader => this.leaderSession;
+    public FollowerSession? Follower => this.followerSession;
+    public PreflightReport? LastPreflight { get; private set; }
+    public string? LastError { get; private set; }
+
+    public async Task SetRoleAsync(EchoRole newRole, string? newGroupName = null)
+    {
+        this.ThrowIfDisposed();
+        if (newGroupName is not null)
+        {
+            string validatedPipe = PipeNames.ForGroup(newGroupName);
+            this.groupName = newGroupName.Trim();
+            this.pipeName = validatedPipe;
+        }
+
+        await this.StopRoleInternalAsync().ConfigureAwait(false);
+        if (newRole == EchoRole.None)
+            return;
+
+        PeerInfo peer = this.stateReader.GetPeerInfo();
+        if (string.IsNullOrEmpty(peer.ContentId) || peer.ContentId == "0")
+            throw new InvalidOperationException("Character is not loaded yet; log in before choosing a role.");
+
+        this.selfPeer = peer;
+        this.role = newRole;
+        this.LastError = null;
+        this.LastPreflight = null;
+
+        try
+        {
+            if (newRole == EchoRole.Leader)
+            {
+                var transport = new PipeLeaderTransport(this.pipeName, null, msg => this.log.Debug($"[leader pipe] {msg}"));
+                transport.MessageReceived = message => this.pump.Post(() => this.HandleLeaderMessage(message));
+                transport.PeerDisconnected = cid => this.pump.Post(() => this.HandleLeaderDisconnected(cid));
+                transport.TransportError = ex => this.pump.Post(() =>
+                {
+                    this.LastError = ex.Message;
+                    this.log.Warning($"Leader pipe transport: {ex.Message}");
+                });
+                await transport.StartAsync().ConfigureAwait(false);
+                this.leaderTransport = transport;
+                this.CreateLeaderSession(replayConnectedPeers: false);
+            }
+            else
+            {
+                this.followerSession = new FollowerSession(peer, this.followerHost);
+                var transport = new PipeFollowerTransport(
+                    this.pipeName,
+                    () => this.followerSession!.CreateHello(),
+                    null,
+                    msg => this.log.Debug($"[follower pipe] {msg}"));
+                transport.MessageReceived = message => this.pump.Post(() => this.HandleFollowerMessage(message));
+                transport.ConnectionChanged = connected => this.pump.Post(() => this.HandleFollowerConnectionChanged(connected));
+                transport.TransportError = ex => this.pump.Post(() =>
+                {
+                    this.LastError = ex.Message;
+                    this.log.Debug($"Follower pipe transport: {ex.Message}");
+                });
+                this.followerTransport = transport;
+                transport.Start();
+            }
+        }
+        catch
+        {
+            this.role = EchoRole.None;
+            await this.StopRoleInternalAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public Task SetTargetRunsAsync(int runs)
+    {
+        this.ThrowIfDisposed();
+        if (runs < 1)
+            throw new ArgumentOutOfRangeException(nameof(runs), "Target runs must be at least 1.");
+
+        if (this.role == EchoRole.Leader && this.leaderSession is { } session)
+        {
+            if (session.Phase != LeaderPhase.Idle)
+                throw new InvalidOperationException("Cannot change target runs while a session is active.");
+            session.SetTargetRunsBeforeStart(runs);
+        }
+
+        this.targetRuns = runs;
+        return Task.CompletedTask;
+    }
+
+    public async Task StartAsync()
+    {
+        this.ThrowIfDisposed();
+        this.LastError = null;
+
+        if (this.role == EchoRole.Leader)
+        {
+            if (this.leaderTransport is null)
+                throw new InvalidOperationException("Leader transport is not started.");
+
+            if (this.leaderSession is null ||
+                this.leaderSession.Phase is LeaderPhase.Completed or LeaderPhase.Aborted)
+            {
+                this.CreateLeaderSession(replayConnectedPeers: true);
+            }
+
+            LeaderSession session = this.leaderSession ??
+                                    throw new InvalidOperationException("Leader session is not available.");
+            if (session.Phase != LeaderPhase.Idle)
+                throw new InvalidOperationException($"Leader session is in phase {session.Phase}.");
+
+            session.SetTargetRunsBeforeStart(this.targetRuns);
+            await session.StartAsync().ConfigureAwait(false);
+            this.log.Information($"Echo leader session {session.SessionId} started for {this.targetRuns} run(s).");
+            return;
+        }
+
+        if (this.role == EchoRole.Follower)
+        {
+            if (this.followerSession is null)
+                throw new InvalidOperationException("Follower session is not initialized.");
+
+            this.armRequested = true;
+            if (this.followerSession.Phase is LocalPhase.Connected or LocalPhase.Stopped)
+            {
+                await this.followerSession.ArmAsync().ConfigureAwait(false);
+                this.log.Information("Echo follower armed.");
+            }
+            else if (this.followerSession.Phase == LocalPhase.Armed)
+            {
+                this.log.Debug("Echo follower already armed.");
+            }
+
+            return;
+        }
+
+        throw new InvalidOperationException("Choose the Leader or Follower role first.");
+    }
+
+    public async Task StopAsync()
+    {
+        this.ThrowIfDisposed();
+        this.armRequested = false;
+
+        if (this.role == EchoRole.Leader)
+        {
+            if (this.leaderSession is { IsActive: true } session)
+                await session.StopAsync().ConfigureAwait(false);
+            return;
+        }
+
+        if (this.role == EchoRole.Follower && this.followerSession is { } follower)
+        {
+            this.acceptInvitesActive = false;
+            if (follower.SessionId is not null &&
+                follower.Phase is not (LocalPhase.Disconnected or LocalPhase.Stopped or LocalPhase.Faulted))
+            {
+                LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+                await follower.ReportStateAsync(
+                    observation.ToStateReport(LocalPhase.Faulted, "follower stopped locally")).ConfigureAwait(false);
+            }
+
+            this.LocalStopCleanup(stopAutoDuty: true);
+            this.followerStopCompleted = true;
+        }
+    }
+
+    public void OnFrameworkUpdate()
+    {
+        if (this.disposed)
+            return;
+
+        this.pump.Drain();
+
+        DateTime now = DateTime.UtcNow;
+        if ((now - this.lastAddonUtc).TotalMilliseconds >= 200)
+        {
+            this.lastAddonUtc = now;
+            this.RunAddonAutomation();
+        }
+
+        if ((now - this.lastPollUtc).TotalMilliseconds >= 500)
+        {
+            this.lastPollUtc = now;
+            this.PollAndPublish();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (this.disposed)
+            return;
+
+        this.disposed = true;
+        this.StopRoleInternalAsync().GetAwaiter().GetResult();
+    }
+
+    private async Task StopRoleInternalAsync()
+    {
+        EchoRole previousRole = this.role;
+        this.role = EchoRole.None;
+        this.armRequested = false;
+        this.acceptInvitesActive = false;
+
+        if (previousRole != EchoRole.None)
+            this.LocalStopCleanup(stopAutoDuty: true);
+
+        PipeLeaderTransport? leader = this.leaderTransport;
+        PipeFollowerTransport? follower = this.followerTransport;
+        this.leaderTransport = null;
+        this.followerTransport = null;
+        if (leader is not null)
+        {
+            try
+            {
+                await leader.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                this.log.Debug($"Leader transport dispose: {ex.Message}");
+            }
+        }
+
+        if (follower is not null)
+        {
+            try
+            {
+                await follower.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                this.log.Debug($"Follower transport dispose: {ex.Message}");
+            }
+        }
+
+        this.leaderSession = null;
+        this.followerSession = null;
+        this.knownPeers.Clear();
+        this.nextInviteUtc.Clear();
+        this.leaderPrepared = false;
+        this.leaderPrepareError = null;
+        this.leaderRunError = null;
+        this.leaderStopCompleted = false;
+        this.followerStopCompleted = false;
+        this.overridesApplied = false;
+        this.nextLeavePartyUtc = DateTime.MinValue;
+    }
+
+    private void CreateLeaderSession(bool replayConnectedPeers)
+    {
+        this.selfPeer = this.stateReader.GetPeerInfo();
+        if (string.IsNullOrEmpty(this.selfPeer.ContentId) || this.selfPeer.ContentId == "0")
+            throw new InvalidOperationException("Leader character is not loaded.");
+
+        this.leaderSession = new LeaderSession(this.selfPeer, new StopConditions(this.targetRuns), this.leaderHost);
+        this.leaderPrepared = false;
+        this.leaderPrepareError = null;
+        this.leaderRunError = null;
+        this.leaderStopCompleted = false;
+        this.knownPeers[this.selfPeer.ContentId] = this.selfPeer;
+
+        if (!replayConnectedPeers || this.leaderTransport is null)
+            return;
+
+        foreach (string cid in this.leaderTransport.ConnectedContentIds)
+        {
+            if (!this.knownPeers.TryGetValue(cid, out PeerInfo? peer))
+                continue;
+            ExecuteSync(
+                () => this.leaderSession!.ReceiveAsync(new Message
+                {
+                    Kind = MessageKind.Hello,
+                    SenderCid = cid,
+                    Peer = peer,
+                }),
+                $"replay hello {cid}");
+        }
+    }
+
+    private void HandleLeaderMessage(Message message)
+    {
+        if (this.role != EchoRole.Leader)
+            return;
+
+        if (message.Kind == MessageKind.Hello && message.Peer is not null)
+            this.knownPeers[message.Peer.ContentId] = message.Peer;
+
+        bool recreated = false;
+        if (this.leaderSession is null ||
+            this.leaderSession.Phase is LeaderPhase.Completed or LeaderPhase.Aborted)
+        {
+            this.CreateLeaderSession(replayConnectedPeers: true);
+            recreated = true;
+        }
+
+        if (recreated && message.Kind == MessageKind.Hello)
+            return; // replay includes this peer
+
+        ExecuteSync(() => this.leaderSession!.ReceiveAsync(message), $"leader message {message.Kind}");
+    }
+
+    private void HandleLeaderDisconnected(string contentId)
+    {
+        if (this.role != EchoRole.Leader)
+            return;
+
+        this.knownPeers.Remove(contentId);
+        if (this.leaderSession is not null)
+            ExecuteSync(() => this.leaderSession.OnFollowerDisconnectedAsync(contentId), $"leader disconnect {contentId}");
+    }
+
+    private void HandleFollowerMessage(Message message)
+    {
+        if (this.role != EchoRole.Follower || this.followerSession is null)
+            return;
+
+        if (message.Kind == MessageKind.Welcome)
+        {
+            if (!string.IsNullOrEmpty(message.Error))
+                this.LastError = message.Error;
+            else
+                this.LastError = null;
+        }
+
+        ExecuteSync(() => this.followerSession.ReceiveAsync(message), $"follower message {message.Kind}");
+
+        if (message.Kind == MessageKind.Welcome &&
+            string.IsNullOrEmpty(message.Error) &&
+            this.armRequested &&
+            this.followerSession.Phase == LocalPhase.Connected)
+        {
+            ExecuteSync(() => this.followerSession.ArmAsync(), "follower arm after Welcome");
+        }
+    }
+
+    private void HandleFollowerConnectionChanged(bool connected)
+    {
+        if (this.role != EchoRole.Follower)
+            return;
+
+        if (connected)
+            return;
+
+        bool hadSession = this.followerSession is { } current &&
+                          (current.SessionId is not null ||
+                           current.Phase is not (LocalPhase.Disconnected or LocalPhase.Connected));
+        if (hadSession)
+            this.LocalStopCleanup(stopAutoDuty: true);
+
+        if (this.followerSession is { } old &&
+            old.Phase is not (LocalPhase.Disconnected or LocalPhase.Connected) &&
+            this.selfPeer is not null)
+        {
+            this.followerSession = new FollowerSession(this.selfPeer, this.followerHost);
+        }
+
+        this.armRequested = false;
+        this.acceptInvitesActive = false;
+        this.followerStopCompleted = false;
+        this.nextLeavePartyUtc = DateTime.MinValue;
+        this.nextInviteUtc.Clear();
+    }
+
+    private void PollAndPublish()
+    {
+        try
+        {
+            if (this.role == EchoRole.Leader)
+                this.PollLeader();
+            else if (this.role == EchoRole.Follower)
+                this.PollFollower();
+        }
+        catch (Exception ex)
+        {
+            this.LastError = ex.Message;
+            this.log.Error($"Echo poll failed: {ex}");
+        }
+    }
+
+    private void PollLeader()
+    {
+        LeaderSession? session = this.leaderSession;
+        if (session is null)
+            return;
+
+        if (session.Phase is LeaderPhase.Completed or LeaderPhase.Aborted)
+        {
+            this.CreateLeaderSession(replayConnectedPeers: true);
+            return;
+        }
+
+        if (session.Phase == LeaderPhase.Idle)
+            return;
+
+        LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+        string? error = this.leaderPrepareError ?? this.leaderRunError;
+        LocalPhase phase = error is not null
+            ? LocalPhase.Faulted
+            : this.leaderStopCompleted
+                ? LocalPhase.Stopped
+                : this.leaderPrepared
+                    ? LocalPhase.Ready
+                    : LocalPhase.Preparing;
+        StateReport report = observation.ToStateReport(phase, error);
+        ExecuteSync(() => session.ReportSelfStateAsync(report), "leader self state");
+        ExecuteSync(() => session.TickAsync(), "leader tick");
+    }
+
+    private void PollFollower()
+    {
+        FollowerSession? session = this.followerSession;
+        if (session is null || session.SessionId is null || session.Phase == LocalPhase.Disconnected)
+            return;
+
+        LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+        LocalPhase phase = this.followerStopCompleted ? LocalPhase.Stopped : session.Phase;
+        string? error = phase == LocalPhase.Faulted ? session.LatestReport?.Error : null;
+        StateReport report = observation.ToStateReport(phase, error);
+        ExecuteSync(() => session.ReportStateAsync(report), "follower state report");
+    }
+
+    private void RunAddonAutomation()
+    {
+        try
+        {
+            if (this.role == EchoRole.Leader)
+                this.RunLeaderPartyAutomation();
+            else if (this.role == EchoRole.Follower)
+                this.RunFollowerAddonAutomation();
+        }
+        catch (Exception ex)
+        {
+            this.LastError = ex.Message;
+            this.log.Error($"Echo addon automation failed: {ex}");
+        }
+    }
+
+    private void RunLeaderPartyAutomation()
+    {
+        if (this.leaderSession is not { Phase: LeaderPhase.FormingParty, Config: { } config } || this.selfPeer is null)
+            return;
+
+        (string[] cids, string? leaderCid) = this.stateReader.GetPartySnapshot();
+        string[] expected = config.ExpectedPartyCids;
+        var present = new HashSet<string>(cids, StringComparer.Ordinal);
+        bool hasUnexpected = cids.Any(c => !expected.Contains(c, StringComparer.Ordinal));
+
+        if (hasUnexpected || (leaderCid is not null && leaderCid != this.selfPeer.ContentId))
+        {
+            DateTime now = DateTime.UtcNow;
+            if (now >= this.nextLeavePartyUtc)
+            {
+                if (this.addons.TryLeaveParty())
+                    this.nextLeavePartyUtc = now.AddSeconds(1.5);
+            }
+
+            return;
+        }
+
+        if (cids.Length == expected.Length &&
+            expected.All(present.Contains) &&
+            leaderCid == this.selfPeer.ContentId)
+        {
+            return;
+        }
+
+        foreach (string cid in expected)
+        {
+            if (cid == this.selfPeer.ContentId || present.Contains(cid))
+                continue;
+            if (!this.knownPeers.TryGetValue(cid, out PeerInfo? peer))
+                continue;
+
+            DateTime now = DateTime.UtcNow;
+            if (this.nextInviteUtc.TryGetValue(cid, out DateTime next) && now < next)
+                continue;
+
+            this.addons.TryInviteToParty(peer);
+            this.nextInviteUtc[cid] = now.AddSeconds(2);
+        }
+    }
+
+    private void RunFollowerAddonAutomation()
+    {
+        if (this.followerSession is not { } session)
+            return;
+
+        if (this.acceptInvitesActive &&
+            session.LeaderPeer is { } leader &&
+            session.Config is { } config)
+        {
+            (string[] cids, _) = this.stateReader.GetPartySnapshot();
+            string[] expected = config.ExpectedPartyCids;
+            bool hasUnexpected = cids.Length > 1 && cids.Any(c => !expected.Contains(c, StringComparer.Ordinal));
+            if (hasUnexpected)
+            {
+                DateTime now = DateTime.UtcNow;
+                if (now >= this.nextLeavePartyUtc)
+                {
+                    if (this.addons.TryLeaveParty())
+                        this.nextLeavePartyUtc = now.AddSeconds(1.5);
+                }
+
+                return;
+            }
+
+            this.addons.TryAcceptPartyInvite(leader);
+        }
+
+        if (session.Phase == LocalPhase.Queuing)
+            this.addons.TryAcceptDutyPop();
+    }
+
+    private async Task HandleLeaderActionAsync(LeaderAction action, SessionConfig? config)
+    {
+        switch (action)
+        {
+            case LeaderAction.Prepare:
+                this.leaderStopCompleted = false;
+                this.leaderPrepared = false;
+                this.leaderPrepareError = null;
+                this.leaderRunError = null;
+                this.nextInviteUtc.Clear();
+                this.nextLeavePartyUtc = DateTime.MinValue;
+                this.PrepareLeaderLocal(config);
+                break;
+
+            case LeaderAction.FormParty:
+                this.nextInviteUtc.Clear();
+                this.nextLeavePartyUtc = DateTime.MinValue;
+                break;
+
+            case LeaderAction.QueueRun:
+                this.QueueLeaderRun();
+                break;
+
+            case LeaderAction.StopLocal:
+                this.LocalStopCleanup(stopAutoDuty: true);
+                this.leaderStopCompleted = true;
+                break;
+        }
+
+        await Task.CompletedTask.ConfigureAwait(false);
+    }
+
+    private void PrepareLeaderLocal(SessionConfig? config)
+    {
+        string? error = null;
+        if (config is null)
+        {
+            error = "missing session config";
+        }
+        else
+        {
+            IpcValueResult<bool> stopped = this.autoDuty.IsStopped();
+            if (stopped.Ok && !stopped.Value)
+                this.autoDuty.Stop();
+
+            IpcValueResult<bool> push = this.autoDuty.PushConfigOverrides(config.AutoDutyOverrides);
+            if (!push.Ok || !push.Value)
+                error = $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
+            else
+                this.overridesApplied = true;
+
+            if (error is null)
+            {
+                IpcCallResult leveling = this.autoDuty.SetLevelingMode(0);
+                if (!leveling.Ok)
+                    error = leveling.Error;
+            }
+        }
+
+        PreflightReport report = this.stateReader.CapturePreflight(config);
+        this.LastPreflight = report;
+        error ??= report.Passed ? null : report.FailureSummary;
+
+        this.leaderPrepared = error is null;
+        this.leaderPrepareError = error;
+        if (error is not null)
+            this.log.Warning($"Leader prepare failed: {error}");
+    }
+
+    private void QueueLeaderRun()
+    {
+        this.leaderRunError = null;
+        IpcCallResult run = this.autoDuty.Run(TargetTerritory, TargetLoopsPerQueue, bareMode: true);
+        if (!run.Ok)
+            this.leaderRunError = run.Error ?? "AutoDuty.Run failed";
+        else
+            this.log.Information("Leader queued Praetorium (AutoDuty.Run 1044, 1, bareMode=true).");
+    }
+
+    private async Task HandleFollowerActionAsync(FollowerAction action, SessionConfig? config, Command? command)
+    {
+        switch (action)
+        {
+            case FollowerAction.Prepare:
+                await this.PrepareFollowerLocalAsync(config).ConfigureAwait(false);
+                break;
+
+            case FollowerAction.FormParty:
+                this.acceptInvitesActive = true;
+                this.followerStopCompleted = false;
+                this.nextLeavePartyUtc = DateTime.MinValue;
+                break;
+
+            case FollowerAction.AcceptQueue:
+                this.acceptInvitesActive = false;
+                this.followerStopCompleted = false;
+                break;
+
+            case FollowerAction.StartNavigation:
+                this.followerStopCompleted = false;
+                this.StartFollowerNavigation();
+                break;
+
+            case FollowerAction.Stop:
+                this.acceptInvitesActive = false;
+                this.armRequested = false;
+                this.LocalStopCleanup(stopAutoDuty: true);
+                this.followerStopCompleted = true;
+                break;
+        }
+    }
+
+    private async Task PrepareFollowerLocalAsync(SessionConfig? config)
+    {
+        this.followerStopCompleted = false;
+        this.acceptInvitesActive = false;
+        this.nextInviteUtc.Clear();
+        this.nextLeavePartyUtc = DateTime.MinValue;
+
+        string? error = null;
+        if (config is null)
+        {
+            error = "missing session config";
+        }
+        else
+        {
+            IpcValueResult<bool> stopped = this.autoDuty.IsStopped();
+            if (stopped.Ok && !stopped.Value)
+                this.autoDuty.Stop();
+
+            IpcValueResult<bool> push = this.autoDuty.PushConfigOverrides(config.AutoDutyOverrides);
+            if (!push.Ok || !push.Value)
+                error = $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
+            else
+                this.overridesApplied = true;
+
+            if (error is null)
+            {
+                IpcCallResult leveling = this.autoDuty.SetLevelingMode(0);
+                if (!leveling.Ok)
+                    error = leveling.Error;
+            }
+        }
+
+        PreflightReport report = this.stateReader.CapturePreflight(config);
+        this.LastPreflight = report;
+        error ??= report.Passed ? null : report.FailureSummary;
+
+        if (this.followerSession is { } session)
+            await session.ReportPreflightResultAsync(error is null, error).ConfigureAwait(false);
+
+        if (error is not null)
+            this.log.Warning($"Follower prepare failed: {error}");
+    }
+
+    private void StartFollowerNavigation()
+    {
+        this.leaderRunError = null;
+        IpcCallResult run = this.autoDuty.Run(TargetTerritory, TargetLoopsPerQueue, bareMode: true);
+        if (!run.Ok)
+        {
+            string error = run.Error ?? "AutoDuty.Run failed";
+            this.LastError = error;
+            if (this.followerSession is { } session)
+            {
+                LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+                ExecuteSync(
+                    () => session.ReportStateAsync(observation.ToStateReport(LocalPhase.Faulted, error)),
+                    "follower start navigation failure");
+            }
+
+            return;
+        }
+
+        this.log.Information("Follower started AutoDuty navigation.");
+    }
+
+    private void LocalStopCleanup(bool stopAutoDuty)
+    {
+        if (stopAutoDuty)
+        {
+            IpcCallResult stop = this.autoDuty.Stop();
+            if (!stop.Ok)
+                this.log.Debug($"AutoDuty.Stop unavailable: {stop.Error}");
+        }
+
+        if (this.overridesApplied)
+        {
+            IpcValueResult<bool> pop = this.autoDuty.PopConfigOverrides();
+            if (!pop.Ok)
+                this.log.Debug($"AutoDuty.PopConfigOverrides unavailable: {pop.Error}");
+            this.overridesApplied = false;
+        }
+
+        bool inDuty = Svc.Condition[ConditionFlag.BoundByDuty] ||
+                      Svc.ClientState.TerritoryType == TargetTerritory;
+        if (inDuty)
+            this.addons.RequestLeaveDutyFallback();
+    }
+
+    private void ExecuteSync(Func<Task> action, string context)
+    {
+        try
+        {
+            Task task = action();
+            task.GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            this.LastError = ex.Message;
+            this.log.Error($"Echo {context} failed: {ex}");
+        }
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (this.disposed)
+            throw new ObjectDisposedException(nameof(EchoRuntime));
+    }
+
+    private sealed class LeaderHostAdapter(EchoRuntime runtime) : ILeaderHost
+    {
+        public Task SendToFollowerAsync(string contentId, Message message, CancellationToken cancellationToken = default)
+        {
+            PipeLeaderTransport? transport = runtime.leaderTransport;
+            if (transport is null || !transport.TrySend(contentId, message))
+                runtime.log.Debug($"Echo leader could not send {message.Kind} to {contentId}.");
+            return Task.CompletedTask;
+        }
+
+        public Task OnLeaderActionAsync(LeaderAction action, SessionConfig? config, CancellationToken cancellationToken = default) =>
+            runtime.HandleLeaderActionAsync(action, config);
+    }
+
+    private sealed class FollowerHostAdapter(EchoRuntime runtime) : IFollowerHost
+    {
+        public Task SendToLeaderAsync(Message message, CancellationToken cancellationToken = default)
+        {
+            PipeFollowerTransport? transport = runtime.followerTransport;
+            if (transport is null || !transport.TrySend(message))
+                runtime.log.Debug($"Echo follower could not send {message.Kind} to leader.");
+            return Task.CompletedTask;
+        }
+
+        public Task OnActionAsync(
+            FollowerAction action,
+            SessionConfig? config,
+            Command? command,
+            CancellationToken cancellationToken = default) =>
+            runtime.HandleFollowerActionAsync(action, config, command);
+    }
+}

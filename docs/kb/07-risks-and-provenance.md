@@ -196,6 +196,15 @@ no host `dotnet` install).
 - Transport callbacks are invoked on background tasks; the `FrameworkPump`
   queue must be drained from `Framework.Update` by the Phase 5 host before
   touching game/Dalamud state. Callbacks must only enqueue onto that pump.
+- Phase 5 host wiring (`TheEcho/Sync/EchoRuntime`) compiles and the protocol
+  session runs over real named pipes + FrameworkPumps in tests, but its local
+  actions have not run in a game client: verify `/theecho preflight`,
+  `leader`/`follower`, `runs N`, `start` and `stop` live, especially
+  `PushConfigOverrides` payload handling, AutoDuty queue/pop acceptance,
+  party invite/accept/leave automations, and `/ad exitduty` cleanup. Runtime
+  uses synchronous `GetAwaiter().GetResult()` on session/transport tasks that
+  are designed to complete synchronously; if a future host/transport task does
+  real async I/O, move it off the framework thread rather than blocking.
 - `AutoDuty.PushConfigOverrides` object payload serialization
   (`Dictionary<string,string>` through an `object` gate) still needs a live
   probe; `AutoDutyClient` reports OK/value/error separately so the fallback

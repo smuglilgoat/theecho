@@ -316,6 +316,21 @@ Phase 0 decisions are settled:
   rejection, Hello timeout, stale silent client, reconnect/restart, duplicate
   leader, pump bridge). Windows/Wine pipe behavior still needs live check.
   Next: Phase 5 leader/follower host wiring and orchestration.
+- Phase 5 completed: `TheEcho/Sync/EchoRuntime.cs` wires `LeaderSession` /
+  `FollowerSession` to `PipeLeaderTransport` / `PipeFollowerTransport` through
+  `FrameworkPump`, implements `ILeaderHost`/`IFollowerHost`, applies
+  `PushConfigOverrides` + `SetLevelingMode(0)` + preflight on Prepare, runs
+  leader party invites / follower invite acceptance + party cleanup on a
+  200ms addon cadence, follower `ContentsFinderConfirm` acceptance while
+  queuing, `AutoDuty.Run(1044, 1, bareMode=true)` on leader queue and follower
+  StartNavigation, stop cleanup (`AutoDuty.Stop`, `PopConfigOverrides`,
+  `/ad exitduty`), leader self-state publishing + `TickAsync` every 500ms,
+  session recreation/replay for next batch, and `/theecho
+  leader|follower|off|runs N|start|stop|status` test commands. Core additions:
+  `LeaderSession.SetTargetRunsBeforeStart`, `FollowerSession` Welcome recovery
+  from Faulted. 72 xUnit tests pass (including full one-run over real named
+  pipes + FrameworkPumps); plugin builds 0 warnings. Live game/client wiring
+  still unverified.
 
 ## Open questions blocking polish (not skeleton)
 

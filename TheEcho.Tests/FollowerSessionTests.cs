@@ -51,6 +51,20 @@ public sealed class FollowerSessionTests
     }
 
     [Fact]
+    public async Task ReceiveWelcome_RecoversFromFaultedState()
+    {
+        var (session, _) = Create();
+        await session.ReceiveAsync(new Message { Kind = MessageKind.Welcome, Error = "group already has three followers" });
+        Assert.Equal(LocalPhase.Faulted, session.Phase);
+
+        await session.ReceiveAsync(new Message { Kind = MessageKind.Welcome, Peer = TestData.Peer("leader") });
+
+        Assert.Equal(LocalPhase.Connected, session.Phase);
+        Assert.Null(session.LatestReport!.Error);
+        Assert.Equal("leader", session.LeaderPeer!.ContentId);
+    }
+
+    [Fact]
     public async Task Arm_RequiresConnectedAndReportsArmed()
     {
         var (session, host) = Create();

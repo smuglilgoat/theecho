@@ -1,3 +1,4 @@
+using System.Globalization;
 using Dalamud.Plugin.Services;
 using ECommons;
 using ECommons.Automation;
@@ -87,6 +88,31 @@ public sealed class AddonActions
         Chat.ExecuteCommand("/leave");
         this.log.Debug("Requested /leave to clean unexpected party.");
         return true;
+    }
+
+    public unsafe bool TryInviteToParty(PeerInfo target)
+    {
+        if (!ulong.TryParse(target.ContentId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong contentId) || contentId == 0)
+            return false;
+
+        InfoProxyPartyInvite* invite = InfoProxyPartyInvite.Instance();
+        if (invite == null)
+            return false;
+
+        try
+        {
+            bool sent = target.WorldId == (int)Svc.PlayerState.CurrentWorld.RowId
+                ? invite->InviteToParty(contentId, target.Name, (ushort)target.WorldId)
+                : invite->InviteToPartyContentId(contentId, 0);
+            if (sent)
+                this.log.Debug($"Invited {target.Name} ({target.ContentId}).");
+            return sent;
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug($"Party invite failed for {target.Name}: {ex.Message}");
+            return false;
+        }
     }
 
     public bool RequestLeaveDutyFallback()

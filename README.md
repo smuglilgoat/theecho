@@ -40,5 +40,10 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
   (FirstPipeInstance, max followers, Hello timeout, duplicate/full rejection,
   heartbeat + stale detection, content-id routing), follower client
   (reconnect/backoff, hello on every connect), `FrameworkPump` bridge.
-- Orchestration/game wiring (leader/follower hosts + session loop) is Phase 5+;
-  see the plan.
+- Phase 5: `TheEcho/Sync/EchoRuntime` host wiring (done): leader/follower
+  session lifecycle, `ILeaderHost`/`IFollowerHost` adapters, framework pump
+  drain, 500ms state publish + leader tick, 200ms addon automation (party
+  invites/accept/leave, `ContentsFinderConfirm`), AutoDuty overrides/Run/Stop,
+  follow-up session recreation, `/theecho leader|follower|off|runs N|start|stop|status`
+  commands.
+- UI (Phase 6) and live four-client verification (Phase 7) remain.

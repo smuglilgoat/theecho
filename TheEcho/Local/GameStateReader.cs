@@ -412,7 +412,10 @@ public sealed class GameStateReader
         return (state, pipePresent);
     }
 
-    private (string[] Cids, string? LeaderCid) ReadParty(ulong selfContentId)
+    public (string[] Cids, string? LeaderCid) GetPartySnapshot() =>
+        this.ReadParty(Svc.PlayerState.IsLoaded ? Svc.PlayerState.ContentId : 0);
+
+    public (string[] Cids, string? LeaderCid) ReadParty(ulong selfContentId)
     {
         try
         {

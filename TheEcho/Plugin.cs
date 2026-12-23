@@ -8,6 +8,7 @@ using ECommons;
 using ECommons.DalamudServices;
 using TheEcho.Core.Sync;
 using TheEcho.Local;
+using TheEcho.Sync;
 using TheEcho.Windows;
 
 namespace TheEcho;
@@ -24,8 +25,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly MainWindow mainWindow = new();
     private readonly DutyTracker dutyTracker;
     private readonly AutoDutyClient autoDuty;
-    private readonly AddonActions addonActions;
     private readonly GameStateReader stateReader;
+    private readonly EchoRuntime runtime;
     private bool disposed;
 
     public Plugin()
@@ -33,12 +34,17 @@ public sealed class Plugin : IDalamudPlugin
         ECommonsMain.Init(PluginInterface, this);
         this.dutyTracker = new DutyTracker(Svc.DutyState, Svc.ClientState);
         this.autoDuty = new AutoDutyClient(PluginInterface);
-        this.addonActions = new AddonActions(Log);
+        var addonActions = new AddonActions(Log);
         this.stateReader = new GameStateReader(PluginInterface, this.autoDuty, this.dutyTracker, Log);
+        this.runtime = new EchoRuntime(Log, this.autoDuty, this.stateReader, addonActions);
 
         this.windowSystem.AddWindow(this.mainWindow);
         PluginInterface.UiBuilder.Draw += this.OnDraw;
-        Commands.AddHandler(CommandName, new CommandInfo(this.OnCommand) { HelpMessage = "Toggle The Echo window. Use /theecho preflight to run local checks." });
+        Svc.Framework.Update += this.OnFrameworkUpdate;
+        Commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
+        {
+            HelpMessage = "Toggle window. /theecho preflight | leader | follower | off | runs N | start | stop | status",
+        });
     }
 
     public void Dispose()
@@ -48,7 +54,9 @@ public sealed class Plugin : IDalamudPlugin
 
         this.disposed = true;
         Commands.RemoveHandler(CommandName);
+        Svc.Framework.Update -= this.OnFrameworkUpdate;
         PluginInterface.UiBuilder.Draw -= this.OnDraw;
+        this.runtime.Dispose();
         this.windowSystem.RemoveAllWindows();
         this.mainWindow.Dispose();
         this.dutyTracker.Dispose();
@@ -57,9 +65,12 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnDraw() => this.windowSystem.Draw();
 
+    private void OnFrameworkUpdate(IFramework framework) => this.runtime.OnFrameworkUpdate();
+
     private void OnCommand(string command, string args)
     {
-        if (string.Equals(args.Trim(), "preflight", StringComparison.OrdinalIgnoreCase))
+        string trimmed = args.Trim();
+        if (string.Equals(trimmed, "preflight", StringComparison.OrdinalIgnoreCase))
         {
             Svc.Framework.RunOnTick(() =>
             {
@@ -70,6 +81,67 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
+        switch (trimmed.ToLowerInvariant())
+        {
+            case "leader":
+                this.RunRuntime(() => this.runtime.SetRoleAsync(EchoRole.Leader));
+                Log.Information($"Echo role: {this.runtime.Role}");
+                return;
+            case "follower":
+                this.RunRuntime(() => this.runtime.SetRoleAsync(EchoRole.Follower));
+                Log.Information($"Echo role: {this.runtime.Role}");
+                return;
+            case "off":
+                this.RunRuntime(() => this.runtime.SetRoleAsync(EchoRole.None));
+                Log.Information("Echo role cleared.");
+                return;
+            case "start":
+                this.RunRuntime(() => this.runtime.StartAsync());
+                Log.Information("Echo start requested.");
+                return;
+            case "stop":
+                this.RunRuntime(() => this.runtime.StopAsync());
+                Log.Information("Echo stop requested.");
+                return;
+            case "status":
+                this.LogStatus();
+                return;
+        }
+
+        if (trimmed.StartsWith("runs ", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(trimmed[5..].Trim(), out int runs) &&
+            runs >= 1)
+        {
+            this.RunRuntime(() => this.runtime.SetTargetRunsAsync(runs));
+            Log.Information($"Echo target runs: {this.runtime.TargetRuns}");
+            return;
+        }
+
         this.mainWindow.Toggle();
+    }
+
+    private void RunRuntime(Func<Task> action)
+    {
+        try
+        {
+            action().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Echo command failed: {ex.Message}");
+        }
+    }
+
+    private void LogStatus()
+    {
+        string phase = this.runtime.Role switch
+        {
+            EchoRole.Leader => this.runtime.Leader?.Phase.ToString() ?? "no session",
+            EchoRole.Follower => this.runtime.Follower?.Phase.ToString() ?? "no session",
+            _ => "-",
+        };
+        Log.Information(
+            $"Echo status: role={this.runtime.Role} targetRuns={this.runtime.TargetRuns} phase={phase} " +
+            $"error={this.runtime.LastError ?? "none"}");
     }
 }

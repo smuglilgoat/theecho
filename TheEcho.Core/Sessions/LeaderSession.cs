@@ -31,7 +31,7 @@ public sealed class LeaderTimeouts
 public sealed class LeaderSession
 {
     private readonly PeerInfo self;
-    private readonly StopConditions stopConditions;
+    private StopConditions stopConditions;
     private readonly ILeaderHost host;
     private readonly LeaderTimeouts timeouts;
     private readonly Func<DateTimeOffset> now;
@@ -102,6 +102,16 @@ public sealed class LeaderSession
 
                 break;
         }
+    }
+
+    public void SetTargetRunsBeforeStart(int targetRuns)
+    {
+        if (this.Phase != LeaderPhase.Idle)
+            throw new InvalidOperationException($"Cannot change target runs from phase {this.Phase}.");
+        this.stopConditions = new StopConditions(
+            targetRuns,
+            this.stopConditions.MaxConsecutiveFailures,
+            this.stopConditions.MaxDuration);
     }
 
     public async Task<SessionConfig> StartAsync(CancellationToken cancellationToken = default)
