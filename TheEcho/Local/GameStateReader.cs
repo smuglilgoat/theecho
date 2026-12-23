@@ -214,15 +214,16 @@ public sealed class GameStateReader
             "AutoDuty config readable",
             o.AutoDutyConfig.Error is null,
             o.AutoDutyConfig.Error ?? (o.AutoDutyConfig.FileFound ? null : "config file not found (defaults assumed)"));
+        string? multiboxNote = o.AutoDutyPipePresent == true
+            ? $"pipe {o.AutoDutyConfig.PipeName} exists; confirm AutoDuty Multiboxing is OFF in its UI"
+            : o.AutoDutyConfig.Host
+                ? "Host=true is stored in AutoDuty config; confirm AutoDuty Multiboxing is OFF in its UI"
+                : null;
         report.Add(
             "autoduty-multibox",
-            "AutoDuty multibox pipe not running",
-            o.AutoDutyPipePresent != true,
-            o.AutoDutyPipePresent == true
-                ? $"pipe {o.AutoDutyConfig.PipeName} exists; turn AutoDuty Multiboxing off"
-                : o.AutoDutyConfig.Host
-                    ? "Host=true is stored in AutoDuty config; keep AutoDuty Multiboxing off"
-                    : null);
+            "AutoDuty multibox is OFF (operator check)",
+            true,
+            multiboxNote);
 
         report.Add(
             "vnavmesh",

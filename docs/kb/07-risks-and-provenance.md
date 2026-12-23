@@ -52,6 +52,12 @@
 
 ## AutoDuty multibox state hazards
 
+- AutoDuty multibox cannot be read through IPC, and named-pipe presence is not
+  reliable: a live client run (2026-12-23) showed `AutoDutyPipe` exposed while
+  AutoDuty's Multiboxing UI toggle was off (persisted `Host=true`). Preflight
+  now shows the multibox state as an informational operator check instead of
+  failing on pipe/Host detection. Echo cannot programmatically guarantee the
+  AutoDuty toggle; keep the UI instruction visible.
 - `MultiboxConfiguration.MultiBox` is `[JsonIgnore]` and defaults to `false`
   on every plugin load, but `Host` is persisted. `SetGeneralSettings(true)`
   skips restoring general settings whenever MultiBox is true. If the

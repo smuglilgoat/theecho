@@ -38,11 +38,17 @@ Result:
   `OnlyExitWhenDutyDone`, `AutoManageRotationPluginState`,
   `AutoManageBossModAISettings`, `RotationPlugin`, `W2WJobs`,
   `Wrath.AutoSetupJobs`); `multibox` has `Host`/`PipeName`/transports.
-- **Current AutoDuty config has `multibox.Host = true` persisted** (MultiBox
-  itself is not serialized). The Echo's preflight will show the Host warning;
-  ensure AutoDuty's Multiboxing toggle is **off** in the AutoDuty window on all
-  clients and no `AutoDutyPipe` exists before starting. Do not leave AutoDuty
-  multibox configured on.
+- **Live observation (first client run, 2026-12-23):** With AutoDuty
+  Multiboxing unchecked in its UI, Windows still exposed an `AutoDutyPipe`
+  (persisted `Host=true` / AutoDuty reload behavior), so pipe presence is
+  **not** a reliable failure signal. The preflight `autoduty-multibox` item is
+  now always informational (`ok=true`) with a reminder to confirm the UI
+  toggle; it no longer blocks preflight. Treat any AutoDuty multibox conflict
+  as an operator check, not an automatic FAIL.
+- Current AutoDuty config has `multibox.Host = true` persisted
+  (MultiBox itself is not serialized). Ensure AutoDuty's Multiboxing toggle is
+  **off** in the AutoDuty window on all clients before starting. Do not leave
+  AutoDuty multibox configured on.
 - Current profile has `Meta.DutyModeEnum=Regular`, `Meta.LoopTimes=99`,
   `DutyConfig.RotationPlugin=RotationSolverReborn`, `W2WJobs=Tanks`.
   The Echo overrides these only for the session (in-memory

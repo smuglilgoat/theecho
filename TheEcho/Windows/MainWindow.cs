@@ -251,6 +251,22 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         PreflightReport? report = this.runtime.LastPreflight;
+        ImGui.SameLine();
+        using (ImRaii.Disabled(report is null))
+        {
+            if (ImGui.Button("Copy preflight log"))
+            {
+                try
+                {
+                    ImGui.SetClipboardText(report!.ToLogString());
+                }
+                catch (Exception ex)
+                {
+                    this.actionError = $"Copy preflight log: {ex.Message}";
+                }
+            }
+        }
+
         if (report is null)
         {
             ImGui.SameLine();
