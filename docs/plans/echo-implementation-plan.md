@@ -305,6 +305,17 @@ Phase 0 decisions are settled:
   AutoDuty config inspection) and `CapturePreflight`; `/theecho preflight`
   runs it in-game. 60 xUnit tests pass; plugin builds 0 warnings. Live-client
   addon/IPC behavior not yet exercised.
+- Phase 4 completed: named-pipe transport in `TheEcho.Core/Sync`:
+  `PipeTransportOptions`/`PipeNames` validation, `PipeConnection` framing +
+  heartbeat (1s)/stale (5s) + serialized writer, `PipeLeaderTransport`
+  (FirstPipeInstance duplicate-server check, max 3 followers, Hello timeout,
+  duplicate/full rejection, ContentId routing, disconnect callback),
+  `PipeFollowerTransport` (Hello factory per connect, reconnect backoff,
+  LastError), `FrameworkPump`; 69 xUnit tests pass including real named-pipe
+  integration tests on Linux .NET (exchange, 3 followers/duplicate/fourth
+  rejection, Hello timeout, stale silent client, reconnect/restart, duplicate
+  leader, pump bridge). Windows/Wine pipe behavior still needs live check.
+  Next: Phase 5 leader/follower host wiring and orchestration.
 
 ## Open questions blocking polish (not skeleton)
 

@@ -36,5 +36,9 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
 - Phase 3: local layer in `TheEcho/Local` (done): AutoDuty IPC client, duty
   event tracker, party/queue/leave addon actions, game-state observation and
   per-instance preflight. `/theecho preflight` logs/shows the local report.
-- Orchestration/game wiring (transport + leader/follower hosts) is Phase 4+;
+- Phase 4: named-pipe transport in `TheEcho.Core/Sync` (done): pipe server
+  (FirstPipeInstance, max followers, Hello timeout, duplicate/full rejection,
+  heartbeat + stale detection, content-id routing), follower client
+  (reconnect/backoff, hello on every connect), `FrameworkPump` bridge.
+- Orchestration/game wiring (leader/follower hosts + session loop) is Phase 5+;
   see the plan.

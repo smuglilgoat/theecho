@@ -187,6 +187,15 @@ no host `dotnet` install).
   + member `ContentId`, and ensures self is included only when `PartyId != 0`;
   verify the exact party-list inclusion/index semantics on a live four-client
   party before relying on `PartyLeaderCid` for gate decisions.
+- Phase 4 named-pipe transport is tested on Linux .NET (Unix named-pipe
+  sockets in-process): framing, heartbeat/stale timing, duplicate/full peer
+  rejection, Hello timeout, reconnect and duplicate-server checks all pass.
+  Windows named-pipe behavior (including `PipeOptions.FirstPipeInstance` and
+  `PipeOptions.Asynchronous` timing) still needs a live check in the game's
+  Windows/Wine environment.
+- Transport callbacks are invoked on background tasks; the `FrameworkPump`
+  queue must be drained from `Framework.Update` by the Phase 5 host before
+  touching game/Dalamud state. Callbacks must only enqueue onto that pump.
 - `AutoDuty.PushConfigOverrides` object payload serialization
   (`Dictionary<string,string>` through an `object` gate) still needs a live
   probe; `AutoDutyClient` reports OK/value/error separately so the fallback
