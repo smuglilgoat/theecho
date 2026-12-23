@@ -186,6 +186,33 @@ Fill after running on the four-client machine:
 | | Wipe/death once | | | |
 | | UI scale 150/200% | | | |
 
+## Live findings (2026-12-23)
+
+First four-client run completed the dungeon but exposed an exit/reloop bug:
+two followers remained inside moving into walls after `DutyCompleted`, the
+leader sat in `LeavingDuty` and timed out after two minutes, and followers
+reported `StartingNavigation` throughout. Root cause: Echo waited for
+AutoDuty's own path-finish exit; a stuck/out-of-sync AutoDuty path never
+reaches `DoneNavigating`, so `CheckFinishing` never leaves. Also AutoDuty's
+`StopAndResetAll` pops session config overrides, so a reloop needs to
+re-push them.
+
+Fixes applied in runtime:
+- `PollLeader` / `PollFollower` track entry into `LeavingDuty` / local
+  `Leaving` phase; if the instance is still in territory 1044 or AutoDuty is
+  not stopped after a 2-second grace, Echo calls `AutoDuty.Stop` + the
+  `/ad exitduty` fallback every 2 seconds until it leaves. Abort/Stop still
+  works as a backstop.
+- Follower state reports now advance `StartingNavigation` → `Navigating` →
+  `Leaving` based on observed `AutoDutyNavigating` / `DutyCompleted` (instead
+  of staying `StartingNavigation`).
+- Session overrides are re-applied (in-memory `PushConfigOverrides` +
+  `SetLevelingMode(0)`) before every leader queue and follower
+  StartNavigation, because AutoDuty pops overrides on stop.
+- Watch verification: rerun N=1 and N=2; confirm all four leave within a few
+  seconds of completion, **Last session** reaches Completed/Queued, and the
+  second run still has AutoDuty overrides active.
+
 ## Known limitations to watch during verification
 
 - No step-level AutoDuty sync: run-level gating only; watch for a lagging

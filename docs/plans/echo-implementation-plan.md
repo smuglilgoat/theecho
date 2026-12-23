@@ -349,8 +349,14 @@ Phase 0 decisions are settled:
   inspection confirmed Dalamud 15.0.4.3 matches the Docker pin, AutoDuty
   config path/override keys and `(1044)` paths exist, Wrath/BossMod/vnavmesh
   config folders exist, and `multibox.Host=true` is persisted (documented
-  warning). Live client/four-client execution remains unperformed because no
-  interactive game client is available here.
+  warning). Live client/four-client execution is now starting: first live run
+  completed the dungeon and exposed an exit/reloop issue (two followers stuck
+  inside; leader `LeavingDuty` timed out at 2 minutes; followers stayed
+  `StartingNavigation`). Fix applied: runtime forces `AutoDuty.Stop` +
+  `/ad exitduty` after a 2-second grace if still in 1044 or AutoDuty not
+  stopped, retries every 2 seconds, advances follower phases to
+  Navigating/Leaving, and re-applies session overrides before every
+  QueueRun/StartNavigation. Needs live confirmation on N=1 and N=2.
 
 ## Open questions blocking polish (not skeleton)
 

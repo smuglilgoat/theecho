@@ -71,6 +71,11 @@ public sealed class EchoRuntime : IDisposable
     private StopReason lastSessionStopReason = StopReason.None;
     private LeaderPhase? lastSessionPhase;
     private string? lastSessionError;
+    private SessionConfig? activeSessionConfig;
+    private DateTime leaderLeavingSinceUtc = DateTime.MinValue;
+    private DateTime leaderForceCleanupAfterUtc = DateTime.MinValue;
+    private DateTime followerLeavingSinceUtc = DateTime.MinValue;
+    private DateTime followerForceCleanupAfterUtc = DateTime.MinValue;
     private bool disposed;
 
     public EchoRuntime(
@@ -415,6 +420,8 @@ public sealed class EchoRuntime : IDisposable
         this.followerStopCompleted = false;
         this.overridesApplied = false;
         this.followerRunNumber = 0;
+        this.activeSessionConfig = null;
+        this.ResetLeavingTracking();
         this.lastSessionCompletedRuns = 0;
         this.lastSessionStopReason = StopReason.None;
         this.lastSessionPhase = null;
@@ -562,6 +569,53 @@ public sealed class EchoRuntime : IDisposable
         }
     }
 
+    private void ResetLeavingTracking()
+    {
+        this.leaderLeavingSinceUtc = DateTime.MinValue;
+        this.leaderForceCleanupAfterUtc = DateTime.MinValue;
+        this.followerLeavingSinceUtc = DateTime.MinValue;
+        this.followerForceCleanupAfterUtc = DateTime.MinValue;
+    }
+
+    private string? ApplySessionOverrides()
+    {
+        if (this.activeSessionConfig is null)
+            return "missing session config";
+
+        IpcValueResult<bool> push = this.autoDuty.PushConfigOverrides(this.activeSessionConfig.AutoDutyOverrides);
+        if (!push.Ok || !push.Value)
+            return $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
+
+        this.overridesApplied = true;
+        IpcCallResult leveling = this.autoDuty.SetLevelingMode(0);
+        return leveling.Ok ? null : leveling.Error;
+    }
+
+    private void ForceRunExitCleanup(string reason)
+    {
+        this.log.Warning($"Echo forcing run exit cleanup: {reason}");
+        this.LocalStopCleanup(stopAutoDuty: true);
+    }
+
+    private LocalPhase ComputeFollowerPhase(FollowerSession session, LocalObservation observation)
+    {
+        if (this.followerStopCompleted)
+            return LocalPhase.Stopped;
+
+        LocalPhase phase = session.Phase;
+        if (phase is LocalPhase.StartingNavigation or LocalPhase.Navigating or LocalPhase.Leaving or LocalPhase.InDuty)
+        {
+            if (observation.DutyCompleted)
+                return LocalPhase.Leaving;
+            if (observation.AutoDutyNavigating)
+                return LocalPhase.Navigating;
+            if (phase == LocalPhase.Leaving)
+                return LocalPhase.Leaving;
+        }
+
+        return phase;
+    }
+
     private void PollLeader()
     {
         LeaderSession? session = this.leaderSession;
@@ -589,6 +643,32 @@ public sealed class EchoRuntime : IDisposable
                     : LocalPhase.Preparing;
         StateReport report = observation.ToStateReport(phase, error);
         ExecuteSync(() => session.ReportSelfStateAsync(report), "leader self state");
+
+        if (session.Phase == LeaderPhase.LeavingDuty)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (this.leaderLeavingSinceUtc == DateTime.MinValue)
+                this.leaderLeavingSinceUtc = now;
+
+            bool stillStuck = observation.Territory == TargetTerritory || !observation.AutoDutyStopped;
+            if (stillStuck &&
+                now - this.leaderLeavingSinceUtc >= TimeSpan.FromSeconds(2) &&
+                now >= this.leaderForceCleanupAfterUtc)
+            {
+                this.ForceRunExitCleanup("leader still in duty or AutoDuty not stopped after LeavingDuty");
+                this.leaderForceCleanupAfterUtc = now.AddSeconds(2);
+                observation = this.stateReader.Observe(includePreflightProbes: false);
+                this.LastObservation = observation;
+                report = observation.ToStateReport(phase, error);
+                ExecuteSync(() => session.ReportSelfStateAsync(report), "leader post-cleanup state");
+            }
+        }
+        else
+        {
+            this.leaderLeavingSinceUtc = DateTime.MinValue;
+            this.leaderForceCleanupAfterUtc = DateTime.MinValue;
+        }
+
         ExecuteSync(() => session.TickAsync(), "leader tick");
     }
 
@@ -600,10 +680,36 @@ public sealed class EchoRuntime : IDisposable
 
         LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
         this.LastObservation = observation;
-        LocalPhase phase = this.followerStopCompleted ? LocalPhase.Stopped : session.Phase;
+        LocalPhase phase = this.ComputeFollowerPhase(session, observation);
         string? error = phase == LocalPhase.Faulted ? session.LatestReport?.Error : null;
         StateReport report = observation.ToStateReport(phase, error);
         ExecuteSync(() => session.ReportStateAsync(report), "follower state report");
+
+        if (phase == LocalPhase.Leaving)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (this.followerLeavingSinceUtc == DateTime.MinValue)
+                this.followerLeavingSinceUtc = now;
+
+            bool stillStuck = observation.Territory == TargetTerritory || !observation.AutoDutyStopped;
+            if (stillStuck &&
+                now - this.followerLeavingSinceUtc >= TimeSpan.FromSeconds(2) &&
+                now >= this.followerForceCleanupAfterUtc)
+            {
+                this.ForceRunExitCleanup("follower still in duty or AutoDuty not stopped after completion");
+                this.followerForceCleanupAfterUtc = now.AddSeconds(2);
+                observation = this.stateReader.Observe(includePreflightProbes: false);
+                this.LastObservation = observation;
+                phase = this.ComputeFollowerPhase(session, observation);
+                report = observation.ToStateReport(phase, error);
+                ExecuteSync(() => session.ReportStateAsync(report), "follower post-cleanup state");
+            }
+        }
+        else
+        {
+            this.followerLeavingSinceUtc = DateTime.MinValue;
+            this.followerForceCleanupAfterUtc = DateTime.MinValue;
+        }
     }
 
     private void RunAddonAutomation()
@@ -735,26 +841,18 @@ public sealed class EchoRuntime : IDisposable
         string? error = null;
         if (config is null)
         {
+            this.activeSessionConfig = null;
             error = "missing session config";
         }
         else
         {
+            this.activeSessionConfig = config;
+            this.ResetLeavingTracking();
             IpcValueResult<bool> stopped = this.autoDuty.IsStopped();
             if (stopped.Ok && !stopped.Value)
                 this.autoDuty.Stop();
 
-            IpcValueResult<bool> push = this.autoDuty.PushConfigOverrides(config.AutoDutyOverrides);
-            if (!push.Ok || !push.Value)
-                error = $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
-            else
-                this.overridesApplied = true;
-
-            if (error is null)
-            {
-                IpcCallResult leveling = this.autoDuty.SetLevelingMode(0);
-                if (!leveling.Ok)
-                    error = leveling.Error;
-            }
+            error = this.ApplySessionOverrides();
         }
 
         PreflightReport report = this.stateReader.CapturePreflight(config);
@@ -770,6 +868,16 @@ public sealed class EchoRuntime : IDisposable
     private void QueueLeaderRun()
     {
         this.leaderRunError = null;
+        this.leaderLeavingSinceUtc = DateTime.MinValue;
+        this.leaderForceCleanupAfterUtc = DateTime.MinValue;
+
+        string? overrideError = this.ApplySessionOverrides();
+        if (overrideError is not null)
+        {
+            this.leaderRunError = overrideError;
+            return;
+        }
+
         IpcCallResult run = this.autoDuty.Run(TargetTerritory, TargetLoopsPerQueue, bareMode: true);
         if (!run.Ok)
             this.leaderRunError = run.Error ?? "AutoDuty.Run failed";
@@ -797,10 +905,12 @@ public sealed class EchoRuntime : IDisposable
             case FollowerAction.AcceptQueue:
                 this.acceptInvitesActive = false;
                 this.followerStopCompleted = false;
+                this.ResetLeavingTracking();
                 break;
 
             case FollowerAction.StartNavigation:
                 this.followerStopCompleted = false;
+                this.ResetLeavingTracking();
                 this.StartFollowerNavigation();
                 break;
 
@@ -809,6 +919,7 @@ public sealed class EchoRuntime : IDisposable
                 this.armRequested = false;
                 this.LocalStopCleanup(stopAutoDuty: true);
                 this.followerStopCompleted = true;
+                this.ResetLeavingTracking();
                 break;
         }
     }
@@ -824,26 +935,18 @@ public sealed class EchoRuntime : IDisposable
         string? error = null;
         if (config is null)
         {
+            this.activeSessionConfig = null;
             error = "missing session config";
         }
         else
         {
+            this.activeSessionConfig = config;
+            this.ResetLeavingTracking();
             IpcValueResult<bool> stopped = this.autoDuty.IsStopped();
             if (stopped.Ok && !stopped.Value)
                 this.autoDuty.Stop();
 
-            IpcValueResult<bool> push = this.autoDuty.PushConfigOverrides(config.AutoDutyOverrides);
-            if (!push.Ok || !push.Value)
-                error = $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
-            else
-                this.overridesApplied = true;
-
-            if (error is null)
-            {
-                IpcCallResult leveling = this.autoDuty.SetLevelingMode(0);
-                if (!leveling.Ok)
-                    error = leveling.Error;
-            }
+            error = this.ApplySessionOverrides();
         }
 
         PreflightReport report = this.stateReader.CapturePreflight(config);
@@ -860,23 +963,36 @@ public sealed class EchoRuntime : IDisposable
     private void StartFollowerNavigation()
     {
         this.leaderRunError = null;
+        this.followerLeavingSinceUtc = DateTime.MinValue;
+        this.followerForceCleanupAfterUtc = DateTime.MinValue;
+
+        string? overrideError = this.ApplySessionOverrides();
+        if (overrideError is not null)
+        {
+            this.FailFollowerNavigation(overrideError);
+            return;
+        }
+
         IpcCallResult run = this.autoDuty.Run(TargetTerritory, TargetLoopsPerQueue, bareMode: true);
         if (!run.Ok)
         {
-            string error = run.Error ?? "AutoDuty.Run failed";
-            this.LastError = error;
-            if (this.followerSession is { } session)
-            {
-                LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
-                ExecuteSync(
-                    () => session.ReportStateAsync(observation.ToStateReport(LocalPhase.Faulted, error)),
-                    "follower start navigation failure");
-            }
-
+            this.FailFollowerNavigation(run.Error ?? "AutoDuty.Run failed");
             return;
         }
 
         this.log.Information("Follower started AutoDuty navigation.");
+    }
+
+    private void FailFollowerNavigation(string error)
+    {
+        this.LastError = error;
+        if (this.followerSession is { } session)
+        {
+            LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+            ExecuteSync(
+                () => session.ReportStateAsync(observation.ToStateReport(LocalPhase.Faulted, error)),
+                "follower start navigation failure");
+        }
     }
 
     private void LocalStopCleanup(bool stopAutoDuty)
