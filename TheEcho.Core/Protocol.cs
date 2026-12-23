@@ -81,6 +81,7 @@ public sealed class PeerInfo
     public string ContentId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public int WorldId { get; set; }
+    public string WorldName { get; set; } = string.Empty;
     public Dictionary<string, string> PluginVersions { get; set; } = new();
 }
 

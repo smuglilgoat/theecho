@@ -205,6 +205,11 @@ no host `dotnet` install).
   uses synchronous `GetAwaiter().GetResult()` on session/transport tasks that
   are designed to complete synchronously; if a future host/transport task does
   real async I/O, move it off the framework thread rather than blocking.
+- Phase 6 UI (`MainWindow`) compiles cleanly but has not been rendered in a
+  game client: verify window draw/reload, Dear ImGui table/child scopes,
+  scaling at different UI scales, role switching/disposing transports, and
+  button flows. The UI builds `GetLeaderPeerViews` per frame (4 rows) and may
+  allocate small lists/dictionaries; monitor if needed.
 - `AutoDuty.PushConfigOverrides` object payload serialization
   (`Dictionary<string,string>` through an `object` gate) still needs a live
   probe; `AutoDutyClient` reports OK/value/error separately so the fallback

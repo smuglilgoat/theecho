@@ -14,6 +14,18 @@ public enum EchoRole
     Follower,
 }
 
+public sealed record LeaderPeerView(
+    string ContentId,
+    string Name,
+    string WorldName,
+    int WorldId,
+    bool IsSelf,
+    bool Connected,
+    bool Armed,
+    LocalPhase? Phase,
+    string? Error,
+    IReadOnlyDictionary<string, string> PluginVersions);
+
 /// <summary>
 /// Wires the pure session state machines and pipe transports to the local
 /// Dalamud/AutoDuty/addon layer. Every method must run on the framework thread
@@ -54,6 +66,11 @@ public sealed class EchoRuntime : IDisposable
     private DateTime nextLeavePartyUtc = DateTime.MinValue;
     private DateTime lastPollUtc = DateTime.MinValue;
     private DateTime lastAddonUtc = DateTime.MinValue;
+    private int followerRunNumber;
+    private int lastSessionCompletedRuns;
+    private StopReason lastSessionStopReason = StopReason.None;
+    private LeaderPhase? lastSessionPhase;
+    private string? lastSessionError;
     private bool disposed;
 
     public EchoRuntime(
@@ -82,6 +99,82 @@ public sealed class EchoRuntime : IDisposable
     public FollowerSession? Follower => this.followerSession;
     public PreflightReport? LastPreflight { get; private set; }
     public string? LastError { get; private set; }
+    public LocalObservation? LastObservation { get; private set; }
+    public PeerInfo? SelfPeer => this.selfPeer;
+    public PeerInfo? LeaderPeer => this.followerSession?.LeaderPeer;
+    public bool LeaderListening => this.leaderTransport?.IsRunning == true;
+    public int ConnectedFollowerCount => this.leaderTransport?.ActiveConnectionCount ?? 0;
+    public bool FollowerConnected => this.followerTransport?.IsConnected == true;
+    public int FollowerRunNumber => this.followerRunNumber;
+    public int CompletedRuns => this.leaderSession?.CompletedRuns ?? 0;
+    public LeaderPhase? LeaderSessionPhase => this.leaderSession?.Phase;
+    public LocalPhase? FollowerPhase => this.followerSession?.Phase;
+    public string? SessionId => this.leaderSession?.SessionId ?? this.followerSession?.SessionId;
+    public int LastSessionCompletedRuns => this.lastSessionCompletedRuns;
+    public StopReason LastSessionStopReason => this.lastSessionStopReason;
+    public LeaderPhase? LastSessionPhase => this.lastSessionPhase;
+    public string? LastSessionError => this.lastSessionError;
+
+    public PreflightReport RefreshPreflight()
+    {
+        this.ThrowIfDisposed();
+        SessionConfig? config = this.role == EchoRole.Leader
+            ? this.leaderSession?.Config
+            : this.followerSession?.Config;
+        PreflightReport report = this.stateReader.CapturePreflight(config);
+        this.LastPreflight = report;
+        return report;
+    }
+
+    public IReadOnlyList<LeaderPeerView> GetLeaderPeerViews()
+    {
+        if (this.role != EchoRole.Leader)
+            return [];
+
+        PeerInfo self = this.selfPeer ?? this.stateReader.GetPeerInfo();
+        var peers = new Dictionary<string, PeerInfo>(this.knownPeers, StringComparer.Ordinal)
+        {
+            [self.ContentId] = self,
+        };
+
+        if (this.leaderSession is { } current)
+        {
+            foreach ((string cid, PeerInfo peer) in current.Followers)
+                peers.TryAdd(cid, peer);
+        }
+
+        var connected = new HashSet<string>(
+            this.leaderTransport?.ConnectedContentIds ?? [],
+            StringComparer.Ordinal);
+
+        var views = new List<LeaderPeerView>();
+        foreach ((string cid, PeerInfo peer) in peers.OrderBy(
+                     kv => kv.Key == self.ContentId ? string.Empty : kv.Value.Name,
+                     StringComparer.OrdinalIgnoreCase))
+        {
+            StateReport? state = null;
+            if (this.leaderSession is { } session &&
+                session.PeerStates.TryGetValue(cid, out StateReport? found))
+            {
+                state = found;
+            }
+
+            bool isSelf = cid == self.ContentId;
+            views.Add(new LeaderPeerView(
+                cid,
+                peer.Name,
+                peer.WorldName,
+                peer.WorldId,
+                isSelf,
+                isSelf || connected.Contains(cid),
+                state?.Phase == LocalPhase.Armed,
+                state?.Phase,
+                state?.Error,
+                new Dictionary<string, string>(peer.PluginVersions)));
+        }
+
+        return views;
+    }
 
     public async Task SetRoleAsync(EchoRole newRole, string? newGroupName = null)
     {
@@ -321,11 +414,25 @@ public sealed class EchoRuntime : IDisposable
         this.leaderStopCompleted = false;
         this.followerStopCompleted = false;
         this.overridesApplied = false;
+        this.followerRunNumber = 0;
+        this.lastSessionCompletedRuns = 0;
+        this.lastSessionStopReason = StopReason.None;
+        this.lastSessionPhase = null;
+        this.lastSessionError = null;
         this.nextLeavePartyUtc = DateTime.MinValue;
     }
 
     private void CreateLeaderSession(bool replayConnectedPeers)
     {
+        if (this.leaderSession is { } previous &&
+            previous.Phase is LeaderPhase.Completed or LeaderPhase.Aborted)
+        {
+            this.lastSessionCompletedRuns = previous.CompletedRuns;
+            this.lastSessionStopReason = previous.StopReason;
+            this.lastSessionPhase = previous.Phase;
+            this.lastSessionError = previous.Error;
+        }
+
         this.selfPeer = this.stateReader.GetPeerInfo();
         if (string.IsNullOrEmpty(this.selfPeer.ContentId) || this.selfPeer.ContentId == "0")
             throw new InvalidOperationException("Leader character is not loaded.");
@@ -471,6 +578,7 @@ public sealed class EchoRuntime : IDisposable
             return;
 
         LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+        this.LastObservation = observation;
         string? error = this.leaderPrepareError ?? this.leaderRunError;
         LocalPhase phase = error is not null
             ? LocalPhase.Faulted
@@ -491,6 +599,7 @@ public sealed class EchoRuntime : IDisposable
             return;
 
         LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+        this.LastObservation = observation;
         LocalPhase phase = this.followerStopCompleted ? LocalPhase.Stopped : session.Phase;
         string? error = phase == LocalPhase.Faulted ? session.LatestReport?.Error : null;
         StateReport report = observation.ToStateReport(phase, error);
@@ -670,6 +779,9 @@ public sealed class EchoRuntime : IDisposable
 
     private async Task HandleFollowerActionAsync(FollowerAction action, SessionConfig? config, Command? command)
     {
+        if (command is { RunNumber: > 0 })
+            this.followerRunNumber = command.RunNumber;
+
         switch (action)
         {
             case FollowerAction.Prepare:
@@ -705,6 +817,7 @@ public sealed class EchoRuntime : IDisposable
     {
         this.followerStopCompleted = false;
         this.acceptInvitesActive = false;
+        this.followerRunNumber = 0;
         this.nextInviteUtc.Clear();
         this.nextLeavePartyUtc = DateTime.MinValue;
 

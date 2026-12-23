@@ -46,4 +46,11 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
   invites/accept/leave, `ContentsFinderConfirm`), AutoDuty overrides/Run/Stop,
   follow-up session recreation, `/theecho leader|follower|off|runs N|start|stop|status`
   commands.
-- UI (Phase 6) and live four-client verification (Phase 7) remain.
+- Phase 6: `MainWindow` UI (done): leader/follower role selection with group
+  name, connection/listening status, leader peer table (name@world, link,
+  state, plugin versions/errors), target-runs input, completed/phase/session
+  progress, last-session outcome, Start/Stop buttons with arming/follower
+  gating, follower view (leader, phase, session, run/target mirror, state
+  error), shared preflight checklist with Refresh button, action/runtime error
+  lines. Commands remain as live-test fallback.
+- Live four-client verification (Phase 7) remains.

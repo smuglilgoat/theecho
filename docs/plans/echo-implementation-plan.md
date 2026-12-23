@@ -331,6 +331,17 @@ Phase 0 decisions are settled:
   from Faulted. 72 xUnit tests pass (including full one-run over real named
   pipes + FrameworkPumps); plugin builds 0 warnings. Live game/client wiring
   still unverified.
+- Phase 6 completed: `TheEcho/Windows/MainWindow.cs` now takes `EchoRuntime`
+  + `IPluginLog` and draws the full leader/follower UI (role + group controls,
+  connection state, leader peer table with plugin versions/errors, target-runs
+  input, completed/phase/session progress, last-session outcome, gated
+  Start/Stop, follower run/target mirror, preflight checklist with refresh
+  button, action/runtime errors). Runtime exposes `LeaderPeerView`,
+  `GetLeaderPeerViews`, `RefreshPreflight`, `LastObservation`, connection/
+  progress properties and last-session outcome; `PeerInfo` carries
+  `WorldName`. Build succeeds 0 warnings; 72 tests pass. Live UI/client
+  behavior (draw/reload, scaling, buttons, addon interactions) still needs a
+  game client.
 
 ## Open questions blocking polish (not skeleton)
 

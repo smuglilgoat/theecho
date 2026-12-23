@@ -61,6 +61,7 @@ public sealed class GameStateReader
             ContentId = loaded ? Svc.PlayerState.ContentId.ToString(CultureInfo.InvariantCulture) : "0",
             Name = loaded ? Svc.PlayerState.CharacterName : string.Empty,
             WorldId = loaded ? (int)Svc.PlayerState.CurrentWorld.RowId : 0,
+            WorldName = loaded ? Svc.PlayerState.CurrentWorld.ValueNullable?.Name.ToString() ?? string.Empty : string.Empty,
             PluginVersions = versions,
         };
     }

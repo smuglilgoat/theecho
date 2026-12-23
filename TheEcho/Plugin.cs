@@ -22,7 +22,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
 
     private readonly WindowSystem windowSystem = new("TheEcho");
-    private readonly MainWindow mainWindow = new();
+    private readonly MainWindow mainWindow;
     private readonly DutyTracker dutyTracker;
     private readonly AutoDutyClient autoDuty;
     private readonly GameStateReader stateReader;
@@ -37,6 +37,7 @@ public sealed class Plugin : IDalamudPlugin
         var addonActions = new AddonActions(Log);
         this.stateReader = new GameStateReader(PluginInterface, this.autoDuty, this.dutyTracker, Log);
         this.runtime = new EchoRuntime(Log, this.autoDuty, this.stateReader, addonActions);
+        this.mainWindow = new MainWindow(this.runtime, Log);
 
         this.windowSystem.AddWindow(this.mainWindow);
         PluginInterface.UiBuilder.Draw += this.OnDraw;
@@ -74,8 +75,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             Svc.Framework.RunOnTick(() =>
             {
-                PreflightReport report = this.stateReader.CapturePreflight();
-                this.mainWindow.SetPreflight(report);
+                PreflightReport report = this.runtime.RefreshPreflight();
                 Log.Information($"Preflight: {report.ToLogString()}");
             });
             return;
