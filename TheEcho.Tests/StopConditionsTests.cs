@@ -80,4 +80,24 @@ public sealed class StopConditionsTests
         stop.Start(Start);
         Assert.Throws<InvalidOperationException>(() => stop.Start(Start));
     }
+
+    [Fact]
+    public void RunNotificationText_DescribesStopConditionState()
+    {
+        string continuing = RunNotificationText.Format(
+            new RunCompletion(1, 3, new StopDecision(StopReason.None)));
+        Assert.Contains("Run 1/3 completed", continuing);
+        Assert.Contains("not met", continuing);
+        Assert.Contains("2 run(s) remaining", continuing);
+
+        string stopped = RunNotificationText.Format(
+            new RunCompletion(3, 3, new StopDecision(StopReason.TargetReached)));
+        Assert.Contains("Run 3/3 completed", stopped);
+        Assert.Contains("met", stopped);
+        Assert.Contains("target runs reached", stopped);
+
+        string failed = RunNotificationText.Format(
+            new RunCompletion(1, 5, new StopDecision(StopReason.FailureBudgetExceeded)));
+        Assert.Contains("failure budget exceeded", failed);
+    }
 }

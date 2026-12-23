@@ -53,6 +53,8 @@ public enum LocalPhase
     Stopping,
     Stopped,
     Faulted,
+    Repairing,
+    Repaired,
 }
 
 public enum CommandType
@@ -61,6 +63,7 @@ public enum CommandType
     AcceptQueue,
     StartNavigation,
     Stop,
+    Repair,
 }
 
 public enum LeaderPhase
@@ -75,6 +78,7 @@ public enum LeaderPhase
     Stopping,
     Completed,
     Aborted,
+    Repairing,
 }
 
 public sealed class PeerInfo
@@ -95,8 +99,20 @@ public sealed class SessionConfig
     public string[] ExpectedPartyCids { get; set; } = [];
     public string PathFileName { get; set; } = SessionDefaults.PreferredPraetoriumPathFile;
     public string? PathFileBase64 { get; set; }
+    public RepairSettings Repair { get; set; } = new();
     public Dictionary<string, string> AutoDutyOverrides { get; set; } = new();
 }
+
+public sealed class RepairSettings
+{
+    public bool Enabled { get; set; }
+    public int TriggerPercent { get; set; } = 50;
+    public bool RepairSelf { get; set; }
+    public uint RepairNpcDataId { get; set; }
+    public string RepairNpcName { get; set; } = string.Empty;
+}
+
+public sealed record RepairNpcOption(uint DataId, string Name, string Location);
 
 public sealed class StateReport
 {

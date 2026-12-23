@@ -9,6 +9,7 @@ public enum FollowerAction
     AcceptQueue,
     StartNavigation,
     Stop,
+    Repair,
 }
 
 public interface IFollowerHost
@@ -193,6 +194,7 @@ public sealed class FollowerSession
             CommandType.AcceptQueue => FollowerAction.AcceptQueue,
             CommandType.StartNavigation => FollowerAction.StartNavigation,
             CommandType.Stop => FollowerAction.Stop,
+            CommandType.Repair => FollowerAction.Repair,
             _ => throw new ArgumentOutOfRangeException(nameof(message), message.Command.Type, "Unknown command type."),
         };
 
@@ -206,6 +208,9 @@ public sealed class FollowerSession
                 break;
             case CommandType.Stop:
                 this.Phase = LocalPhase.Stopping;
+                break;
+            case CommandType.Repair:
+                this.Phase = LocalPhase.Repairing;
                 break;
         }
 

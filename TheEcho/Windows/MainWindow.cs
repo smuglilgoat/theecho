@@ -22,6 +22,7 @@ public sealed class MainWindow : Window, IDisposable
     private int runsInput;
     private int lastKnownTargetRuns;
     private IReadOnlyList<string>? availablePaths;
+    private IReadOnlyList<RepairNpcOption>? availableRepairNpcs;
     private string? actionError;
 
     public MainWindow(EchoRuntime runtime, IPluginLog log)
@@ -32,7 +33,7 @@ public sealed class MainWindow : Window, IDisposable
         this.groupInput = runtime.GroupName;
         this.runsInput = runtime.TargetRuns;
         this.lastKnownTargetRuns = runtime.TargetRuns;
-        this.Size = new Vector2(600, 580);
+        this.Size = new Vector2(600, 700);
         this.SizeCondition = ImGuiCond.FirstUseEver;
         this.SizeConstraints = new WindowSizeConstraints
         {
@@ -159,6 +160,94 @@ public sealed class MainWindow : Window, IDisposable
         if (this.runsInput < 1)
             this.runsInput = 1;
 
+        RepairSettings repair = this.runtime.CurrentRepairSettings;
+        using (ImRaii.Disabled(!idle))
+        {
+            bool repairEnabled = repair.Enabled;
+            if (ImGui.Checkbox("Auto repair gear", ref repairEnabled))
+                this.UpdateRepairSettings(s => s.Enabled = repairEnabled, "Set auto repair");
+
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(110 * ImGuiHelpers.GlobalScale);
+            int trigger = repair.TriggerPercent;
+            if (ImGui.SliderInt("##repairTrigger", ref trigger, 0, 99, "<= %d%%"))
+                this.UpdateRepairSettings(s => s.TriggerPercent = trigger, "Set repair trigger");
+
+            ImGui.SameLine();
+            ImGui.TextUnformatted("trigger (before first run and after each run)");
+
+            string selectedLocation = repair.RepairSelf
+                ? "Self repair"
+                : repair.RepairNpcDataId == 0
+                    ? "Grand Company inn"
+                    : $"{repair.RepairNpcName} ({this.FindRepairLocation(repair.RepairNpcDataId)})";
+            IReadOnlyList<RepairNpcOption> repairNpcs = this.availableRepairNpcs ??= this.runtime.GetAvailableRepairNpcs();
+            ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
+            if (ImGui.BeginCombo("##repairLocation", selectedLocation))
+            {
+                if (ImGui.Selectable("Self repair", repair.RepairSelf))
+                {
+                    this.UpdateRepairSettings(
+                        s =>
+                        {
+                            s.RepairSelf = true;
+                            s.RepairNpcDataId = 0;
+                            s.RepairNpcName = string.Empty;
+                        },
+                        "Set repair location");
+                }
+
+                bool innSelected = !repair.RepairSelf && repair.RepairNpcDataId == 0;
+                if (ImGui.Selectable("Grand Company inn", innSelected))
+                {
+                    this.UpdateRepairSettings(
+                        s =>
+                        {
+                            s.RepairSelf = false;
+                            s.RepairNpcDataId = 0;
+                            s.RepairNpcName = string.Empty;
+                        },
+                        "Set repair location");
+                }
+
+                foreach (RepairNpcOption npc in repairNpcs)
+                {
+                    bool selected = !repair.RepairSelf && repair.RepairNpcDataId == npc.DataId;
+                    if (ImGui.Selectable($"{npc.Name} — {npc.Location}", selected))
+                    {
+                        this.UpdateRepairSettings(
+                            s =>
+                            {
+                                s.RepairSelf = false;
+                                s.RepairNpcDataId = npc.DataId;
+                                s.RepairNpcName = npc.Name;
+                            },
+                            "Set repair location");
+                    }
+
+                    if (selected)
+                        ImGui.SetItemDefaultFocus();
+                }
+
+                ImGui.EndCombo();
+            }
+
+            ImGui.SameLine();
+            ImGui.TextUnformatted("repair location");
+        }
+
+        bool notifications = this.runtime.RunNotificationsEnabled;
+        if (ImGui.Checkbox("Run completion notifications", ref notifications))
+            this.CallAction(
+                () =>
+                {
+                    this.runtime.SetRunNotificationsEnabled(notifications);
+                    return Task.CompletedTask;
+                },
+                "Set run notifications");
+        ImGui.SameLine();
+        ImGui.TextDisabled("system notification after each completed run");
+
         if (leader is not null)
         {
             ImGui.TextUnformatted(
@@ -266,6 +355,7 @@ public sealed class MainWindow : Window, IDisposable
                 () =>
                 {
                     this.availablePaths = null;
+                    this.availableRepairNpcs = null;
                     this.runtime.RefreshPreflight();
                     return Task.CompletedTask;
                 },
@@ -310,6 +400,19 @@ public sealed class MainWindow : Window, IDisposable
             string detail = string.IsNullOrEmpty(check.Detail) ? string.Empty : $" — {check.Detail}";
             ImGui.TextWrapped($"{(check.Ok ? "[OK]" : "[FAIL]")} {check.Label}{detail}");
         }
+    }
+
+    private string FindRepairLocation(uint dataId)
+    {
+        IReadOnlyList<RepairNpcOption> npcs = this.availableRepairNpcs ??= this.runtime.GetAvailableRepairNpcs();
+        return npcs.FirstOrDefault(n => n.DataId == dataId)?.Location ?? $"#{dataId}";
+    }
+
+    private void UpdateRepairSettings(Action<RepairSettings> mutate, string label)
+    {
+        RepairSettings settings = this.runtime.CurrentRepairSettings;
+        mutate(settings);
+        this.CallAction(() => this.runtime.SetRepairSettingsAsync(settings), label);
     }
 
     private void CallAction(Func<Task> action, string label)

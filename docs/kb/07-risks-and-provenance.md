@@ -262,6 +262,13 @@ the game:
 - Known remaining risk: if one follower still stalls behind while the party
   triggers a terminal, AutoDuty has no IPC step index to resync from; guide
   manual intervention only if logs show that after the path-unification fix.
+- Additions 2026-12-23: leader completion system notification (togglable,
+  includes stop-condition met/not-met state) and auto repair checks on all four
+  clients before first run / after each run with trigger % and Self / Grand
+  Company inn / AutoDuty repair NPC selection. Repair invokes AutoDuty's
+  `RepairHelper` with a fresh `RepairLoopActionConfig` via reflection and reads
+  `RepairNPCHelper.RepairNPCs`; gear condition is read from equipped items
+  with `InventoryManager` (`Condition / 300f`).
 
 ## Source references (pinned)
 

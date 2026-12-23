@@ -8,6 +8,7 @@ public enum LeaderAction
     FormParty,
     QueueRun,
     StopLocal,
+    Repair,
 }
 
 public interface ILeaderHost
@@ -26,6 +27,7 @@ public sealed class LeaderTimeouts
     public TimeSpan Run { get; init; } = TimeSpan.FromMinutes(40);
     public TimeSpan LeaveDuty { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan Stop { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan Repair { get; init; } = TimeSpan.FromMinutes(12);
 }
 
 public sealed class LeaderSession
@@ -39,6 +41,8 @@ public sealed class LeaderSession
     private readonly IReadOnlyDictionary<string, string>? autoDutyOverrides;
     private string pathFileName = SessionDefaults.PreferredPraetoriumPathFile;
     private string? pathFileBase64;
+    private RepairSettings repairSettings = new();
+    private bool repairAfterRun;
     private readonly Dictionary<string, PeerInfo> followers = new();
     private readonly Dictionary<string, StateReport> states = new();
     private DateTimeOffset phaseSince;
@@ -75,6 +79,8 @@ public sealed class LeaderSession
     public IReadOnlyDictionary<string, PeerInfo> Followers => this.followers;
     public IReadOnlyDictionary<string, StateReport> PeerStates => this.states;
     public bool IsActive => this.Phase is not (LeaderPhase.Idle or LeaderPhase.Completed or LeaderPhase.Aborted);
+
+    public event Action<RunCompletion>? RunCompleted;
 
     public async Task ReceiveAsync(Message message, CancellationToken cancellationToken = default)
     {
@@ -126,6 +132,16 @@ public sealed class LeaderSession
         this.pathFileBase64 = pathFileBase64;
     }
 
+    public void SetRepairBeforeStart(RepairSettings repair)
+    {
+        if (this.Phase != LeaderPhase.Idle)
+            throw new InvalidOperationException($"Cannot change repair settings from phase {this.Phase}.");
+        ArgumentNullException.ThrowIfNull(repair);
+        if (repair.TriggerPercent is < 0 or > 99)
+            throw new ArgumentOutOfRangeException(nameof(repair), "Repair threshold must be 0..99.");
+        this.repairSettings = CloneRepair(repair);
+    }
+
     public async Task<SessionConfig> StartAsync(CancellationToken cancellationToken = default)
     {
         if (this.Phase != LeaderPhase.Idle)
@@ -154,6 +170,7 @@ public sealed class LeaderSession
             ExpectedPartyCids = expectedParty,
             PathFileName = this.pathFileName,
             PathFileBase64 = this.pathFileBase64,
+            Repair = CloneRepair(this.repairSettings),
             AutoDutyOverrides = new Dictionary<string, string>(this.autoDutyOverrides ?? SessionDefaults.AutoDutyOverrides()),
         };
 
@@ -201,6 +218,7 @@ public sealed class LeaderSession
             LeaderPhase.Navigating => this.timeouts.Run,
             LeaderPhase.LeavingDuty => this.timeouts.LeaveDuty,
             LeaderPhase.Stopping => this.timeouts.Stop,
+            LeaderPhase.Repairing => this.timeouts.Repair,
             _ => null,
         };
 
@@ -313,7 +331,14 @@ public sealed class LeaderSession
                 break;
 
             case LeaderPhase.FormingParty when this.AllPeers(this.PartyMatches):
-                await this.EnterQueuingAsync(cancellationToken).ConfigureAwait(false);
+                await this.BeginRepairingOrContinueAsync(afterRun: false, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case LeaderPhase.Repairing when this.AllPeers(s => s.Phase == LocalPhase.Repaired):
+                if (this.repairAfterRun)
+                    await this.FinishRunAfterRepairAsync(cancellationToken).ConfigureAwait(false);
+                else
+                    await this.EnterQueuingAsync(cancellationToken).ConfigureAwait(false);
                 break;
 
             case LeaderPhase.Queuing when this.AllPeers(s => s.Territory == this.Config.DutyTerritory && s.DutyStarted):
@@ -359,8 +384,35 @@ public sealed class LeaderSession
         this.stopConditions.RecordCompletedRun();
         StopDecision decision = this.stopConditions.Evaluate(this.now());
         if (decision.ShouldStop)
-        {
             this.StopReason = decision.Reason;
+
+        this.RunCompleted?.Invoke(new RunCompletion(this.CompletedRuns, this.stopConditions.TargetRuns, decision));
+        await this.BeginRepairingOrContinueAsync(afterRun: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task BeginRepairingOrContinueAsync(bool afterRun, CancellationToken cancellationToken)
+    {
+        if (this.Config?.Repair is { Enabled: true })
+        {
+            this.repairAfterRun = afterRun;
+            this.Phase = LeaderPhase.Repairing;
+            this.phaseSince = this.now();
+            int repairRun = afterRun ? Math.Max(1, this.CompletedRuns) : this.CompletedRuns + 1;
+            await this.SendCommandToFollowersAsync(CommandType.Repair, repairRun, cancellationToken).ConfigureAwait(false);
+            await this.host.OnLeaderActionAsync(LeaderAction.Repair, this.Config, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (afterRun)
+            await this.FinishRunAfterRepairAsync(cancellationToken).ConfigureAwait(false);
+        else
+            await this.EnterQueuingAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task FinishRunAfterRepairAsync(CancellationToken cancellationToken)
+    {
+        if (this.StopReason != StopReason.None)
+        {
             this.Phase = LeaderPhase.Stopping;
             this.phaseSince = this.now();
             await this.BroadcastStopAsync(cancellationToken).ConfigureAwait(false);
@@ -452,6 +504,16 @@ public sealed class LeaderSession
         ExpectedPartyCids = [.. config.ExpectedPartyCids],
         PathFileName = config.PathFileName,
         PathFileBase64 = config.PathFileBase64,
+        Repair = CloneRepair(config.Repair),
         AutoDutyOverrides = new Dictionary<string, string>(config.AutoDutyOverrides),
+    };
+
+    private static RepairSettings CloneRepair(RepairSettings repair) => new()
+    {
+        Enabled = repair.Enabled,
+        TriggerPercent = repair.TriggerPercent,
+        RepairSelf = repair.RepairSelf,
+        RepairNpcDataId = repair.RepairNpcDataId,
+        RepairNpcName = repair.RepairNpcName,
     };
 }

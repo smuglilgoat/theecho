@@ -323,6 +323,27 @@ public sealed class FollowerSessionTests
         Assert.Equal("unknown command", ack.Ack.Detail);
     }
 
+    [Fact]
+    public async Task RepairCommand_TransitionsAndRequestsRepairAction()
+    {
+        var (session, host) = Create();
+        await ConfigureAsync(session);
+        host.SentToLeader.Clear();
+        host.Actions.Clear();
+
+        await session.ReceiveAsync(new Message
+        {
+            Kind = MessageKind.Command,
+            SessionId = "s1",
+            CommandId = "repair-1",
+            Command = new Command { Type = CommandType.Repair, RunNumber = 1 },
+        });
+
+        Assert.Equal(LocalPhase.Repairing, session.Phase);
+        Assert.True(Assert.Single(host.SentToLeader).Ack!.Success);
+        Assert.Equal(FollowerAction.Repair, Assert.Single(host.Actions).Action);
+    }
+
     private static async Task ConfigureAsync(FollowerSession session)
     {
         await session.ReceiveAsync(new Message { Kind = MessageKind.Welcome });

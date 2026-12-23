@@ -13,6 +13,27 @@ public readonly record struct StopDecision(StopReason Reason)
     public bool ShouldStop => this.Reason != StopReason.None;
 }
 
+public sealed record RunCompletion(int CompletedRuns, int TargetRuns, StopDecision Decision);
+
+public static class RunNotificationText
+{
+    public static string Format(RunCompletion completion)
+    {
+        string state = completion.Decision.ShouldStop
+            ? $"stop condition met ({Describe(completion.Decision.Reason)})"
+            : $"stop condition not met ({Math.Max(0, completion.TargetRuns - completion.CompletedRuns)} run(s) remaining)";
+        return $"Run {completion.CompletedRuns}/{completion.TargetRuns} completed — {state}.";
+    }
+
+    private static string Describe(StopReason reason) => reason switch
+    {
+        StopReason.TargetReached => "target runs reached",
+        StopReason.FailureBudgetExceeded => "failure budget exceeded",
+        StopReason.TimeLimitReached => "time limit reached",
+        _ => "none",
+    };
+}
+
 public sealed class StopConditions
 {
     public StopConditions(int targetRuns, int maxConsecutiveFailures = 3, TimeSpan? maxDuration = null)

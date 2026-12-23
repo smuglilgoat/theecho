@@ -1,4 +1,5 @@
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Interface.ImGuiNotification;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using ECommons.DalamudServices;
@@ -43,6 +44,7 @@ public sealed class EchoRuntime : IDisposable
     private readonly GameStateReader stateReader;
     private readonly AddonActions addons;
     private readonly AutoDutyPathSelector pathSelector;
+    private readonly RepairController repairController;
     private readonly FrameworkPump pump;
     private readonly LeaderHostAdapter leaderHost;
     private readonly FollowerHostAdapter followerHost;
@@ -71,6 +73,10 @@ public sealed class EchoRuntime : IDisposable
     private DateTime lastAddonUtc = DateTime.MinValue;
     private int followerRunNumber;
     private string selectedPathFileName = SessionDefaults.PreferredPraetoriumPathFile;
+    private RepairSettings repairSettings = new() { Enabled = true, TriggerPercent = 50 };
+    private bool runNotificationsEnabled = true;
+    private RepairRunState repairRunState;
+    private string? repairError;
     private int lastSessionCompletedRuns;
     private StopReason lastSessionStopReason = StopReason.None;
     private LeaderPhase? lastSessionPhase;
@@ -95,6 +101,7 @@ public sealed class EchoRuntime : IDisposable
         this.stateReader = stateReader ?? throw new ArgumentNullException(nameof(stateReader));
         this.addons = addons ?? throw new ArgumentNullException(nameof(addons));
         this.pathSelector = new AutoDutyPathSelector(log, pluginInterface);
+        this.repairController = new RepairController(log);
         this.pump = new FrameworkPump(ex =>
         {
             this.LastError = ex.Message;
@@ -123,6 +130,15 @@ public sealed class EchoRuntime : IDisposable
     public LocalPhase? FollowerPhase => this.followerSession?.Phase;
     public string? SessionId => this.leaderSession?.SessionId ?? this.followerSession?.SessionId;
     public string SelectedPathFileName => this.selectedPathFileName;
+    public bool RunNotificationsEnabled => this.runNotificationsEnabled;
+    public RepairSettings CurrentRepairSettings => new()
+    {
+        Enabled = this.repairSettings.Enabled,
+        TriggerPercent = this.repairSettings.TriggerPercent,
+        RepairSelf = this.repairSettings.RepairSelf,
+        RepairNpcDataId = this.repairSettings.RepairNpcDataId,
+        RepairNpcName = this.repairSettings.RepairNpcName,
+    };
     public int LastSessionCompletedRuns => this.lastSessionCompletedRuns;
     public StopReason LastSessionStopReason => this.lastSessionStopReason;
     public LeaderPhase? LastSessionPhase => this.lastSessionPhase;
@@ -144,6 +160,42 @@ public sealed class EchoRuntime : IDisposable
 
     public IReadOnlyList<string> GetAvailablePraetoriumPaths() =>
         this.stateReader.GetAvailablePraetoriumPathFiles();
+
+    public IReadOnlyList<RepairNpcOption> GetAvailableRepairNpcs() =>
+        this.repairController.GetRepairNpcs();
+
+    public void SetRunNotificationsEnabled(bool enabled)
+    {
+        this.ThrowIfDisposed();
+        this.runNotificationsEnabled = enabled;
+    }
+
+    public Task SetRepairSettingsAsync(RepairSettings settings)
+    {
+        this.ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(settings);
+        if (settings.TriggerPercent is < 0 or > 99)
+            throw new ArgumentOutOfRangeException(nameof(settings), "Repair threshold must be 0..99.");
+
+        if (this.role == EchoRole.Leader &&
+            this.leaderSession is { } session &&
+            session.Phase != LeaderPhase.Idle)
+        {
+            throw new InvalidOperationException("Cannot change repair settings while a session is active.");
+        }
+
+        this.repairSettings = new RepairSettings
+        {
+            Enabled = settings.Enabled,
+            TriggerPercent = settings.TriggerPercent,
+            RepairSelf = settings.RepairSelf,
+            RepairNpcDataId = settings.RepairNpcDataId,
+            RepairNpcName = settings.RepairNpcName,
+        };
+        if (this.role == EchoRole.Leader && this.leaderSession is { } idleSession && idleSession.Phase == LeaderPhase.Idle)
+            idleSession.SetRepairBeforeStart(this.repairSettings);
+        return Task.CompletedTask;
+    }
 
     public Task SetPathFileNameAsync(string pathFileName)
     {
@@ -342,6 +394,7 @@ public sealed class EchoRuntime : IDisposable
 
             session.SetTargetRunsBeforeStart(this.targetRuns);
             session.SetPathFileNameBeforeStart(this.selectedPathFileName, this.ReadPathFileBase64(this.selectedPathFileName));
+            session.SetRepairBeforeStart(this.repairSettings);
             await session.StartAsync().ConfigureAwait(false);
             this.log.Information($"Echo leader session {session.SessionId} started for {this.targetRuns} run(s).");
             return;
@@ -481,6 +534,7 @@ public sealed class EchoRuntime : IDisposable
         this.overridesApplied = false;
         this.followerRunNumber = 0;
         this.activeSessionConfig = null;
+        this.ResetLocalRepair();
         this.ResetLeavingTracking();
         this.lastSessionCompletedRuns = 0;
         this.lastSessionStopReason = StopReason.None;
@@ -506,6 +560,9 @@ public sealed class EchoRuntime : IDisposable
 
         this.leaderSession = new LeaderSession(this.selfPeer, new StopConditions(this.targetRuns), this.leaderHost);
         this.leaderSession.SetPathFileNameBeforeStart(this.selectedPathFileName, this.ReadPathFileBase64(this.selectedPathFileName));
+        this.leaderSession.SetRepairBeforeStart(this.repairSettings);
+        this.leaderSession.RunCompleted += this.OnLeaderRunCompleted;
+        this.ResetLocalRepair();
         this.leaderPrepared = false;
         this.leaderPrepareError = null;
         this.leaderRunError = null;
@@ -638,6 +695,95 @@ public sealed class EchoRuntime : IDisposable
         this.followerForceCleanupAfterUtc = DateTime.MinValue;
     }
 
+    private void ResetLocalRepair()
+    {
+        this.repairController.Cancel();
+        this.repairRunState = RepairRunState.Idle;
+        this.repairError = null;
+    }
+
+    private void BeginLocalRepair(RepairSettings? settings)
+    {
+        this.repairController.Cancel();
+        this.repairError = null;
+        if (settings is null || !settings.Enabled)
+        {
+            this.log.Debug("Repair check skipped: auto repair disabled.");
+            this.repairRunState = RepairRunState.Done;
+            return;
+        }
+
+        RepairBeginResult result = this.repairController.Begin(settings);
+        switch (result.Outcome)
+        {
+            case RepairBeginOutcome.NotNeeded:
+                this.log.Information(
+                    $"Repair check passed: lowest gear {result.LowestPercent:0.#}% is above trigger {settings.TriggerPercent}%.");
+                this.repairRunState = RepairRunState.Done;
+                break;
+            case RepairBeginOutcome.Started:
+                this.log.Information(
+                    $"Repair check triggered: lowest gear {result.LowestPercent:0.#}% <= {settings.TriggerPercent}%; repairing at {DescribeRepairLocation(settings)}.");
+                this.repairRunState = RepairRunState.Running;
+                break;
+            default:
+                this.repairError = result.Error ?? "repair failed to start";
+                this.repairRunState = RepairRunState.Failed;
+                this.log.Warning($"Repair check failed: {this.repairError}");
+                break;
+        }
+    }
+
+    private void PollLocalRepair()
+    {
+        if (this.repairRunState != RepairRunState.Running)
+            return;
+
+        RepairPollResult result = this.repairController.Poll();
+        if (result.Running)
+            return;
+        if (result.Success)
+        {
+            this.repairRunState = RepairRunState.Done;
+            this.log.Information($"Repair completed: lowest gear {result.LowestPercent:0.#}%.");
+        }
+        else
+        {
+            this.repairRunState = RepairRunState.Failed;
+            this.repairError = result.Error ?? "repair failed";
+            this.log.Warning($"Repair failed: {this.repairError}");
+        }
+    }
+
+    private static string DescribeRepairLocation(RepairSettings settings) =>
+        settings.RepairSelf
+            ? "self repair"
+            : settings.RepairNpcDataId == 0
+                ? "Grand Company inn"
+                : $"{settings.RepairNpcName} (#{settings.RepairNpcDataId})";
+
+    private void OnLeaderRunCompleted(RunCompletion completion)
+    {
+        string text = RunNotificationText.Format(completion);
+        this.log.Information($"Echo run completed: {text}");
+        if (!this.runNotificationsEnabled)
+            return;
+
+        try
+        {
+            Svc.NotificationManager.AddNotification(new Notification
+            {
+                Title = "The Echo",
+                Content = text,
+                Type = completion.Decision.ShouldStop ? NotificationType.Success : NotificationType.Info,
+            });
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug($"Echo notification failed: {ex.Message}");
+        }
+    }
+
     private string? ApplySessionOverrides()
     {
         if (this.activeSessionConfig is null)
@@ -667,6 +813,15 @@ public sealed class EchoRuntime : IDisposable
             return LocalPhase.Stopped;
 
         LocalPhase phase = session.Phase;
+        if (phase is LocalPhase.Repairing or LocalPhase.Repaired)
+        {
+            if (this.repairRunState == RepairRunState.Failed)
+                return LocalPhase.Faulted;
+            if (this.repairRunState == RepairRunState.Done)
+                return LocalPhase.Repaired;
+            return LocalPhase.Repairing;
+        }
+
         if (phase is LocalPhase.StartingNavigation or LocalPhase.Navigating or LocalPhase.Leaving or LocalPhase.InDuty)
         {
             if (observation.DutyCompleted)
@@ -695,6 +850,7 @@ public sealed class EchoRuntime : IDisposable
         if (session.Phase == LeaderPhase.Idle)
             return;
 
+        this.PollLocalRepair();
         LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
         this.LastObservation = observation;
         string? error = this.leaderPrepareError ?? this.leaderRunError;
@@ -705,6 +861,20 @@ public sealed class EchoRuntime : IDisposable
                 : this.leaderPrepared
                     ? LocalPhase.Ready
                     : LocalPhase.Preparing;
+        if (session.Phase == LeaderPhase.Repairing)
+        {
+            if (this.repairRunState == RepairRunState.Failed)
+            {
+                error = this.repairError ?? "repair failed";
+                phase = LocalPhase.Faulted;
+            }
+            else
+            {
+                error = null;
+                phase = this.repairRunState == RepairRunState.Done ? LocalPhase.Repaired : LocalPhase.Repairing;
+            }
+        }
+
         StateReport report = observation.ToStateReport(phase, error);
         ExecuteSync(() => session.ReportSelfStateAsync(report), "leader self state");
 
@@ -742,10 +912,11 @@ public sealed class EchoRuntime : IDisposable
         if (session is null || session.SessionId is null || session.Phase == LocalPhase.Disconnected)
             return;
 
+        this.PollLocalRepair();
         LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
         this.LastObservation = observation;
         LocalPhase phase = this.ComputeFollowerPhase(session, observation);
-        string? error = phase == LocalPhase.Faulted ? session.LatestReport?.Error : null;
+        string? error = phase == LocalPhase.Faulted ? (this.repairError ?? session.LatestReport?.Error) : null;
         StateReport report = observation.ToStateReport(phase, error);
         ExecuteSync(() => session.ReportStateAsync(report), "follower state report");
 
@@ -879,7 +1050,12 @@ public sealed class EchoRuntime : IDisposable
                 this.leaderRunError = null;
                 this.nextInviteUtc.Clear();
                 this.nextLeavePartyUtc = DateTime.MinValue;
+                this.ResetLocalRepair();
                 this.PrepareLeaderLocal(config);
+                break;
+
+            case LeaderAction.Repair:
+                this.BeginLocalRepair(config?.Repair);
                 break;
 
             case LeaderAction.FormParty:
@@ -957,6 +1133,7 @@ public sealed class EchoRuntime : IDisposable
         switch (action)
         {
             case FollowerAction.Prepare:
+                this.ResetLocalRepair();
                 await this.PrepareFollowerLocalAsync(config).ConfigureAwait(false);
                 break;
 
@@ -970,12 +1147,18 @@ public sealed class EchoRuntime : IDisposable
                 this.acceptInvitesActive = false;
                 this.followerStopCompleted = false;
                 this.ResetLeavingTracking();
+                this.ResetLocalRepair();
                 break;
 
             case FollowerAction.StartNavigation:
                 this.followerStopCompleted = false;
                 this.ResetLeavingTracking();
+                this.ResetLocalRepair();
                 this.StartFollowerNavigation();
+                break;
+
+            case FollowerAction.Repair:
+                this.BeginLocalRepair(config?.Repair);
                 break;
 
             case FollowerAction.Stop:
@@ -1068,6 +1251,7 @@ public sealed class EchoRuntime : IDisposable
 
     private void LocalStopCleanup(bool stopAutoDuty)
     {
+        this.ResetLocalRepair();
         this.pathSelector.Restore();
 
         if (stopAutoDuty)
@@ -1141,5 +1325,13 @@ public sealed class EchoRuntime : IDisposable
             Command? command,
             CancellationToken cancellationToken = default) =>
             runtime.HandleFollowerActionAsync(action, config, command);
+    }
+
+    private enum RepairRunState
+    {
+        Idle,
+        Running,
+        Done,
+        Failed,
     }
 }

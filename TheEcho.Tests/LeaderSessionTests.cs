@@ -169,11 +169,20 @@ public sealed class LeaderSessionTests
 
         rig.Session.SetTargetRunsBeforeStart(3);
         rig.Session.SetPathFileNameBeforeStart("(1044) Test Path.json", "dGVzdA==");
+        rig.Session.SetRepairBeforeStart(new RepairSettings
+        {
+            Enabled = true,
+            TriggerPercent = 40,
+            RepairSelf = true,
+        });
         SessionConfig config = await rig.Session.StartAsync();
 
         Assert.Equal(3, config.TargetRuns);
         Assert.Equal("(1044) Test Path.json", config.PathFileName);
         Assert.Equal("dGVzdA==", config.PathFileBase64);
+        Assert.True(config.Repair.Enabled);
+        Assert.Equal(40, config.Repair.TriggerPercent);
+        Assert.True(config.Repair.RepairSelf);
         Assert.Throws<InvalidOperationException>(() => rig.Session.SetTargetRunsBeforeStart(4));
         Assert.Throws<InvalidOperationException>(() => rig.Session.SetPathFileNameBeforeStart("(1044) Other.json"));
     }
@@ -284,6 +293,8 @@ public sealed class LeaderSessionTests
     public async Task RunCompletion_ReloopsUntilTarget_ThenStops()
     {
         var rig = new Rig(targetRuns: 2);
+        var completions = new List<RunCompletion>();
+        rig.Session.RunCompleted += completions.Add;
         await rig.ReachAsync(LeaderPhase.Navigating);
         Assert.Equal(0, rig.Session.CompletedRuns);
 
@@ -294,6 +305,12 @@ public sealed class LeaderSessionTests
         await rig.AllStateAsync(TestData.LeftDuty());
         Assert.Equal(1, rig.Session.CompletedRuns);
         Assert.Equal(LeaderPhase.Queuing, rig.Session.Phase);
+        RunCompletion first = Assert.Single(completions);
+        Assert.Equal(1, first.CompletedRuns);
+        Assert.Equal(2, first.TargetRuns);
+        Assert.False(first.Decision.ShouldStop);
+        Assert.Contains("stop condition not met", RunNotificationText.Format(first));
+        Assert.Contains("1 run(s) remaining", RunNotificationText.Format(first));
         Assert.Equal(2, rig.ActionCount(LeaderAction.QueueRun));
         Assert.Equal(0, rig.CommandCount(CommandType.Stop));
         Assert.All(
@@ -309,12 +326,63 @@ public sealed class LeaderSessionTests
         Assert.Equal(2, rig.Session.CompletedRuns);
         Assert.Equal(LeaderPhase.Stopping, rig.Session.Phase);
         Assert.Equal(StopReason.TargetReached, rig.Session.StopReason);
+        Assert.Equal(2, completions.Count);
+        Assert.True(completions[1].Decision.ShouldStop);
+        Assert.Contains("stop condition met", RunNotificationText.Format(completions[1]));
+        Assert.Contains("target runs reached", RunNotificationText.Format(completions[1]));
         Assert.Equal(3, rig.CommandCount(CommandType.Stop));
         Assert.Equal(1, rig.ActionCount(LeaderAction.StopLocal));
 
         await rig.AllStateAsync(TestData.Stopped());
         Assert.Equal(LeaderPhase.Completed, rig.Session.Phase);
         Assert.False(rig.Session.IsActive);
+    }
+
+    [Fact]
+    public async Task RepairEnabled_RunsBeforeFirstRunAndAfterRun_ThenStops()
+    {
+        var rig = new Rig(targetRuns: 1);
+        var completions = new List<RunCompletion>();
+        rig.Session.RunCompleted += completions.Add;
+        rig.Session.SetRepairBeforeStart(new RepairSettings
+        {
+            Enabled = true,
+            TriggerPercent = 50,
+            RepairSelf = true,
+        });
+        await rig.ConnectArmedAsync();
+        await rig.Session.StartAsync();
+        await rig.AllStateAsync(new StateReport { Phase = LocalPhase.Ready, AutoDutyStopped = true });
+        await rig.AllStateAsync(TestData.Ready(rig.PartyCids, rig.Leader.ContentId));
+
+        Assert.Equal(LeaderPhase.Repairing, rig.Session.Phase);
+        Assert.Equal(3, rig.CommandCount(CommandType.Repair));
+        Assert.Equal(1, rig.ActionCount(LeaderAction.Repair));
+
+        await rig.FollowerStateAsync("f1", new StateReport { Phase = LocalPhase.Repaired, AutoDutyStopped = true });
+        Assert.Equal(LeaderPhase.Repairing, rig.Session.Phase);
+        await rig.AllStateAsync(new StateReport { Phase = LocalPhase.Repaired, AutoDutyStopped = true });
+
+        Assert.Equal(LeaderPhase.Queuing, rig.Session.Phase);
+        Assert.Equal(3, rig.CommandCount(CommandType.AcceptQueue));
+        await rig.AllStateAsync(TestData.InDuty());
+        await rig.AllStateAsync(TestData.Navigating());
+        await rig.AllStateAsync(TestData.CompletedDuty());
+        await rig.AllStateAsync(TestData.LeftDuty());
+
+        Assert.Equal(LeaderPhase.Repairing, rig.Session.Phase);
+        Assert.Equal(2, rig.ActionCount(LeaderAction.Repair));
+        Assert.Equal(6, rig.CommandCount(CommandType.Repair));
+        RunCompletion completion = Assert.Single(completions);
+        Assert.True(completion.Decision.ShouldStop);
+        Assert.Equal(StopReason.TargetReached, completion.Decision.Reason);
+
+        await rig.AllStateAsync(new StateReport { Phase = LocalPhase.Repaired, AutoDutyStopped = true });
+        Assert.Equal(LeaderPhase.Stopping, rig.Session.Phase);
+        Assert.Equal(3, rig.CommandCount(CommandType.Stop));
+
+        await rig.AllStateAsync(TestData.Stopped());
+        Assert.Equal(LeaderPhase.Completed, rig.Session.Phase);
     }
 
     [Theory]

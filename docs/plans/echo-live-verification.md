@@ -263,6 +263,35 @@ Fix applied:
   for territory 1044: <selected path>` on all four clients and that
   all four follow the same first MoveTo/terminal sequence together.
 
+## Additions for final validation (2026-12-23)
+
+### Run completion system notifications
+- Leader window checkbox **Run completion notifications** (default ON).
+- After every completed run the leader shows a Dalamud system notification
+  (`The Echo — Run X/Y completed — stop condition met (...)` or
+  `... stop condition not met (N run(s) remaining).`) and logs
+  `Echo run completed: ...`.
+- Verify: toggle OFF → no system notification but log line still appears;
+  toggle ON → one notification per completed run; final run reports
+  `stop condition met (target runs reached)`.
+
+### Auto repair check (leader → all four instances)
+- Leader window controls: **Auto repair gear** checkbox (default ON), trigger
+  slider `<= 0..99%`, and **repair location** combo (`Self repair`,
+  `Grand Company inn`, or any AutoDuty city repair NPC with its territory).
+- Session config carries `RepairSettings`; leader checks local lowest equipped
+  gear condition before the first run (after party formation) and after every
+  run (before next loop queue or final stop), and followers do the same from
+  the same command. No repair runs when lowest gear % is above the trigger;
+  otherwise Echo invokes AutoDuty's `RepairHelper` with the selected settings
+  and waits until all four report `Repaired` before continuing.
+- Verify: trigger with gear at 100% → all log `Repair check passed` and proceed
+  immediately; lower a gear piece below trigger and run Self repair → all four
+  log `Repair check triggered`, repair, log `Repair completed: lowest gear
+  100%`; lower below trigger and choose a city NPC → AutoDuty travels and
+  repairs, then queues next run; a missing NPC/no dark matter/no gil/timeout
+  produces a visible failure/abort instead of hanging.
+
 ## Known limitations to watch during verification
 
 - No step-level AutoDuty sync: run-level gating only; watch for a lagging
@@ -284,3 +313,8 @@ Fix applied:
   suppress saves while active, but verify no concurrent-write errors in logs.
 - Same-world only for v1; cross-world invite path is implemented as fallback
   but untested.
+- Auto repair reuses AutoDuty's `RepairHelper` and `RepairNPCHelper.RepairNPCs`
+  through reflection (same pattern as path override); verify the selected NPC
+  list loads and `/xllog` shows expected `Repairing`/`Repaired` transitions.
+- Repair after the final run happens before stopping, so a broken repair
+  (missing dark matter / unreachable NPC) can delay or abort session stop.
