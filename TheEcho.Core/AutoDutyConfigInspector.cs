@@ -27,6 +27,55 @@ public static class AutoDutyConfigInspector
     public static string GetPathsDirectory(string echoConfigDirectory) =>
         Path.Combine(GetAutoDutyDirectory(echoConfigDirectory), "paths");
 
+    public const int MaxPathFileBytes = 512 * 1024;
+
+    public static bool EnsurePathFile(
+        string pathsDirectory,
+        string pathFileName,
+        string pathFileBase64,
+        out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(pathFileName) ||
+            Path.GetFileName(pathFileName) != pathFileName ||
+            !pathFileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"Invalid AutoDuty path file name: {pathFileName}";
+            return false;
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(pathFileBase64);
+        }
+        catch (FormatException)
+        {
+            error = $"AutoDuty path file content is not valid base64: {pathFileName}";
+            return false;
+        }
+
+        if (bytes.Length == 0 || bytes.Length > MaxPathFileBytes)
+        {
+            error = $"AutoDuty path file size is invalid ({bytes.Length} bytes): {pathFileName}";
+            return false;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(pathsDirectory);
+            string target = Path.Combine(pathsDirectory, pathFileName);
+            if (!File.Exists(target) || !File.ReadAllBytes(target).AsSpan().SequenceEqual(bytes))
+                File.WriteAllBytes(target, bytes);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Writing AutoDuty path file failed ({pathFileName}): {ex.Message}";
+            return false;
+        }
+    }
+
     public static IReadOnlyList<string> ListPraetoriumPathFiles(string pathsDirectory)
     {
         string[] fallback = [SessionDefaults.PreferredPraetoriumPathFile];

@@ -38,6 +38,7 @@ public sealed class LeaderSession
     private readonly Func<string> sessionIdFactory;
     private readonly IReadOnlyDictionary<string, string>? autoDutyOverrides;
     private string pathFileName = SessionDefaults.PreferredPraetoriumPathFile;
+    private string? pathFileBase64;
     private readonly Dictionary<string, PeerInfo> followers = new();
     private readonly Dictionary<string, StateReport> states = new();
     private DateTimeOffset phaseSince;
@@ -115,13 +116,14 @@ public sealed class LeaderSession
             this.stopConditions.MaxDuration);
     }
 
-    public void SetPathFileNameBeforeStart(string fileName)
+    public void SetPathFileNameBeforeStart(string fileName, string? pathFileBase64 = null)
     {
         if (this.Phase != LeaderPhase.Idle)
             throw new InvalidOperationException($"Cannot change path from phase {this.Phase}.");
         if (string.IsNullOrWhiteSpace(fileName))
             throw new ArgumentException("Path file name is required.", nameof(fileName));
         this.pathFileName = fileName.Trim();
+        this.pathFileBase64 = pathFileBase64;
     }
 
     public async Task<SessionConfig> StartAsync(CancellationToken cancellationToken = default)
@@ -151,6 +153,7 @@ public sealed class LeaderSession
             LeaderCid = this.self.ContentId,
             ExpectedPartyCids = expectedParty,
             PathFileName = this.pathFileName,
+            PathFileBase64 = this.pathFileBase64,
             AutoDutyOverrides = new Dictionary<string, string>(this.autoDutyOverrides ?? SessionDefaults.AutoDutyOverrides()),
         };
 
@@ -448,6 +451,7 @@ public sealed class LeaderSession
         LeaderCid = config.LeaderCid,
         ExpectedPartyCids = [.. config.ExpectedPartyCids],
         PathFileName = config.PathFileName,
+        PathFileBase64 = config.PathFileBase64,
         AutoDutyOverrides = new Dictionary<string, string>(config.AutoDutyOverrides),
     };
 }

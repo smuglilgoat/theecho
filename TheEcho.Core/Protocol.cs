@@ -94,6 +94,7 @@ public sealed class SessionConfig
     public string LeaderCid { get; set; } = string.Empty;
     public string[] ExpectedPartyCids { get; set; } = [];
     public string PathFileName { get; set; } = SessionDefaults.PreferredPraetoriumPathFile;
+    public string? PathFileBase64 { get; set; }
     public Dictionary<string, string> AutoDutyOverrides { get; set; } = new();
 }
 

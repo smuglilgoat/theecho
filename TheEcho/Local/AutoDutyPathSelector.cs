@@ -31,6 +31,20 @@ public sealed class AutoDutyPathSelector
         this.pluginInterface = pluginInterface ?? throw new ArgumentNullException(nameof(pluginInterface));
     }
 
+    public bool EnsurePathFile(string pathFileName, string pathFileBase64, out string? error)
+    {
+        string pathsDirectory = AutoDutyConfigInspector.GetPathsDirectory(
+            this.pluginInterface.GetPluginConfigDirectory());
+        if (!AutoDutyConfigInspector.EnsurePathFile(pathsDirectory, pathFileName, pathFileBase64, out error))
+        {
+            this.log.Warning(error ?? "AutoDuty path file validation failed");
+            return false;
+        }
+
+        this.log.Debug($"Ensured AutoDuty path file on this client: {pathFileName}");
+        return true;
+    }
+
     public bool Apply(uint territoryType, string pathFileName, out string? error)
     {
         error = null;
@@ -109,7 +123,7 @@ public sealed class AutoDutyPathSelector
         catch (Exception ex)
         {
             error = $"AutoDuty path selection override failed: {ex.Message}";
-            this.log.Warning(error);
+            this.log.Warning(error ?? "AutoDuty path file validation failed");
             return false;
         }
     }

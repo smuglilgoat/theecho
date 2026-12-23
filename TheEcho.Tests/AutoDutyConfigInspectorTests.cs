@@ -49,6 +49,35 @@ public sealed class AutoDutyConfigInspectorTests : IDisposable
     }
 
     [Fact]
+    public void EnsurePathFile_WritesAndOverwritesContent()
+    {
+        string dir = Path.Combine(this.tempDir, "paths");
+        string first = Convert.ToBase64String("first"u8.ToArray());
+        string second = Convert.ToBase64String("second"u8.ToArray());
+
+        Assert.True(AutoDutyConfigInspector.EnsurePathFile(dir, "(1044) Test.json", first, out string? error));
+        Assert.Null(error);
+        Assert.Equal("first", File.ReadAllText(Path.Combine(dir, "(1044) Test.json")));
+
+        Assert.True(AutoDutyConfigInspector.EnsurePathFile(dir, "(1044) Test.json", second, out error));
+        Assert.Null(error);
+        Assert.Equal("second", File.ReadAllText(Path.Combine(dir, "(1044) Test.json")));
+    }
+
+    [Fact]
+    public void EnsurePathFile_RejectsTraversalAndBadBase64()
+    {
+        string dir = Path.Combine(this.tempDir, "paths");
+
+        Assert.False(AutoDutyConfigInspector.EnsurePathFile(dir, "../(1044) Escape.json", "dGVzdA==", out string? error));
+        Assert.NotNull(error);
+        Assert.False(AutoDutyConfigInspector.EnsurePathFile(dir, "(1044) Test.json", "not base64!", out error));
+        Assert.NotNull(error);
+        Assert.False(AutoDutyConfigInspector.EnsurePathFile(dir, "(1044) Test.json", string.Empty, out error));
+        Assert.NotNull(error);
+    }
+
+    [Fact]
     public void InspectFile_MissingFile_DefaultsToNotHosted()
     {
         AutoDutyConfigState state = AutoDutyConfigInspector.InspectFile(Path.Combine(this.tempDir, "missing.json"));

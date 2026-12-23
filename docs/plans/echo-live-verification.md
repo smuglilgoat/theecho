@@ -255,7 +255,10 @@ Fix applied:
   The choice is frozen into `SessionConfig.PathFileName` for the session and
   pushed to all four clients by `AutoDutyPathSelector`; changing it is disabled
   while a session is active, and preflight checks the selected file exists
-  locally.
+  locally. The leader also sends the selected path JSON (base64 in
+  `SessionConfig.PathFileBase64`); each follower writes it into its own
+  `AutoDuty/paths/` before preflight/apply, so reset follower data directories
+  no longer need the W2W path files preinstalled.
 - Rerun N=1/N=2 live and confirm `/xllog` shows `Forced AutoDuty path selection
   for territory 1044: <selected path>` on all four clients and that
   all four follow the same first MoveTo/terminal sequence together.

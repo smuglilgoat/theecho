@@ -166,8 +166,24 @@ public sealed class EchoRuntime : IDisposable
 
         this.selectedPathFileName = match;
         if (this.role == EchoRole.Leader && this.leaderSession is { } idleSession && idleSession.Phase == LeaderPhase.Idle)
-            idleSession.SetPathFileNameBeforeStart(match);
+            idleSession.SetPathFileNameBeforeStart(match, this.ReadPathFileBase64(match));
         return Task.CompletedTask;
+    }
+
+    private string? ReadPathFileBase64(string pathFileName)
+    {
+        try
+        {
+            string path = Path.Combine(
+                AutoDutyConfigInspector.GetPathsDirectory(this.pluginInterface.GetPluginConfigDirectory()),
+                pathFileName);
+            return File.Exists(path) ? Convert.ToBase64String(File.ReadAllBytes(path)) : null;
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug($"Reading AutoDuty path file failed ({pathFileName}): {ex.Message}");
+            return null;
+        }
     }
 
     public IReadOnlyList<LeaderPeerView> GetLeaderPeerViews()
@@ -325,6 +341,7 @@ public sealed class EchoRuntime : IDisposable
                 throw new InvalidOperationException($"Leader session is in phase {session.Phase}.");
 
             session.SetTargetRunsBeforeStart(this.targetRuns);
+            session.SetPathFileNameBeforeStart(this.selectedPathFileName, this.ReadPathFileBase64(this.selectedPathFileName));
             await session.StartAsync().ConfigureAwait(false);
             this.log.Information($"Echo leader session {session.SessionId} started for {this.targetRuns} run(s).");
             return;
@@ -486,7 +503,7 @@ public sealed class EchoRuntime : IDisposable
             throw new InvalidOperationException("Leader character is not loaded.");
 
         this.leaderSession = new LeaderSession(this.selfPeer, new StopConditions(this.targetRuns), this.leaderHost);
-        this.leaderSession.SetPathFileNameBeforeStart(this.selectedPathFileName);
+        this.leaderSession.SetPathFileNameBeforeStart(this.selectedPathFileName, this.ReadPathFileBase64(this.selectedPathFileName));
         this.leaderPrepared = false;
         this.leaderPrepareError = null;
         this.leaderRunError = null;
@@ -991,7 +1008,14 @@ public sealed class EchoRuntime : IDisposable
             if (stopped.Ok && !stopped.Value)
                 this.autoDuty.Stop();
 
-            error = this.ApplySessionOverrides();
+            if (!string.IsNullOrEmpty(config.PathFileBase64))
+            {
+                if (!this.pathSelector.EnsurePathFile(config.PathFileName, config.PathFileBase64, out string? pathFileError))
+                    error = pathFileError;
+            }
+
+            if (error is null)
+                error = this.ApplySessionOverrides();
         }
 
         PreflightReport report = this.stateReader.CapturePreflight(config, config?.PathFileName);

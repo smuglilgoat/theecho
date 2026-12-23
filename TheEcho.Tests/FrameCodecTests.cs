@@ -21,6 +21,8 @@ public sealed class FrameCodecTests
                 TargetRuns = 3,
                 LeaderCid = "leader",
                 ExpectedPartyCids = ["leader", "f1", "f2", "f3"],
+                PathFileName = "(1044) The Praetorium.json",
+                PathFileBase64 = Convert.ToBase64String(new byte[32 * 1024]),
                 AutoDutyOverrides = new Dictionary<string, string> { ["Meta.LoopTimes"] = "1" },
             },
         };
@@ -35,6 +37,7 @@ public sealed class FrameCodecTests
         Assert.Equal(3, decoded.Config.TargetRuns);
         Assert.Equal(["leader", "f1", "f2", "f3"], decoded.Config.ExpectedPartyCids);
         Assert.Equal("1", decoded.Config.AutoDutyOverrides["Meta.LoopTimes"]);
+        Assert.Equal(original.Config.PathFileBase64, decoded.Config.PathFileBase64);
     }
 
     [Fact]
