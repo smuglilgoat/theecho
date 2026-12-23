@@ -1,0 +1,189 @@
+# 07 — Risks, licensing and provenance
+
+## Licensing
+
+- **AutoDuty** (`erdelf/AutoDuty`, `ffxivcode/AutoDuty`) is unlicensed /
+  default copyright (README states "Unlicensed code, which follows default
+  copyright law"). Do **not** copy source into The Echo. Interact only through
+  its public Dalamud IPC channels, public config behavior and documented
+  command surface. Reimplement any needed interaction code independently
+  (reference the protocol facts for interoperability, not code).
+- **Dalamud** is AGPL-3.0-only; its ImGui bindings are MIT. Using the plugin
+  SDK/API does not change The Echo's own license, but distributing a plugin
+  that links Dalamud assets follows the plugin ecosystem norm in this repo.
+  Do not copy Dalamud source into The Echo; use the SDK/references.
+- **ECommons** is MIT (some bundled files may have other terms; check
+  `NOTICE.md` if distributing a copy). Prefer the NuGet package
+  `ECommons` (`3.2.1.x` line; skill pins `3.2.1.26`; NuGet had `3.2.1.31` at
+  research time) or a single pinned copy, not both. AutoDuty's fork is a
+  different repository (`ffxivcode/ECommons`) and is not our dependency.
+- **WrathCombo** skill notes BSD/AGPL/GPL components; Echo only uses its
+  public IPC, not its code. **BossMod** skill notes BSD-3-Clause; same.
+- **FFXIVClientStructs** is referenced through Dalamud SDK; follow its
+  notices. **XIVAPI** data lookups are reference only.
+- Project skills under `.agents/skills` from `sproutwerk/skills` are MIT
+  authored guidance with bundled upstream files/notices; keep their NOTICE
+  and LICENSE files with the skill folders (already copied by the skills CLI).
+
+## Version drift / pinning
+
+- AutoDuty active fork moves frequently (`erdelf/AutoDuty`, last commit
+  2026-12-22 at research time). Its IPC method list, config property names
+  and multibox internals can change. Echo must:
+  - check `InstalledPlugins` for AutoDuty version and probe IPC channel
+    existence (`HasFunction`/`HasAction`) at preflight;
+  - verify the override keys/values via AutoDuty `GetConfig`/`ListConfig`
+    or runtime test; if an override fails, abort preflight with the missing
+    key instead of running partially configured;
+  - avoid depending on AutoDuty private types or reflection into its
+    assembly.
+- WrathCombo and BossMod update often (skills reviewed 2026-11-13). Wrath
+  API `0.5.x` and BossMod 7.5.x pins are reference points; do not embed
+  WrathCombo.API unless needed (Echo doesn't need its lease types). BossMod
+  `BossModReborn` uses the same `BossMod.*` prefix; detect which internal
+  plugin is loaded before assuming `BossMod.Configuration` signatures.
+- Dalamud API level: AutoDuty manifest and the pinned skills target API 15
+  (`Dalamud 15.0.3.9`, SDK `Dalamud.NET.Sdk/15.0.0`). API 16 notes are
+  provisional in the skill; target API 15 until the project decides to
+  migrate.
+- The Echo's own manifest must declare the same API level; if AutoDuty
+  updates beyond Echo's assumptions, preflight should report an
+  incompatibility rather than crash.
+
+## AutoDuty multibox state hazards
+
+- `MultiboxConfiguration.MultiBox` is `[JsonIgnore]` and defaults to `false`
+  on every plugin load, but `Host` is persisted. `SetGeneralSettings(true)`
+  skips restoring general settings whenever MultiBox is true. If the
+  operator toggles AutoDuty multibox in its UI during/around an Echo session,
+  AutoDuty's own pipe threads / `ClientState_TerritoryChanged` hooks can run
+  alongside Echo:
+  - host mode: blocks at `MultiboxBlockingNextStep`, sends `DUTY_QUEUE`,
+    `PATH_STEPS`, etc.;
+  - client mode: `LoadPath` skips local path loading and relies on
+    `PATH_STEPS`; `ClientState_TerritoryChanged` auto-calls `Run(t,1)`.
+- Echo cannot read/set `MultiboxConfiguration` via AutoDuty IPC. Mitigation:
+  - Preflight UI checklist + prominent message: AutoDuty "Multiboxing" must
+    be off on all instances; restart the AutoDuty plugin/game if unsure.
+  - Leader can try to detect a listening AutoDuty pipe server
+    (`\\.\pipe\AutoDutyPipe`, or configured `Host` + `PipeName` from the
+    AutoDuty config file read-only) and block start with an error.
+  - Since AutoDuty config file is shared and `Host` is persisted, warn if
+    `Host=true` even with MultiBox off (a later accidental toggle would start
+    a server).
+  - Detecting a *client* multibox toggle with no server is not reliable; if
+    Echo observes a follower entering duty with AutoDuty path not starting or
+    AutoDuty itself auto-running on territory change before Echo commands,
+    treat as unexpected state and abort with a clear "turn off AutoDuty
+    multibox" message.
+- Do not edit AutoDuty config JSON while AutoDuty is running to turn things
+  off; AutoDuty holds in-memory config and will overwrite; overriding via
+  Echo IPC cannot reach root `multibox`.
+
+## Shared config / IPC data hazards
+
+- Four processes share `pluginConfigs` and (usually) the Dalamud log file.
+  AutoDuty's `SetConfig` saves immediately; avoid it on all instances.
+  `PushConfigOverrides` does not save, and suppresses AutoDuty's own
+  `Save()` while active (including stats/path metadata saves). After Echo
+  stops and pops overrides, AutoDuty's normal saves resume; auto path
+  updates on startup still occur on next load.
+- `PushConfigOverrides` payload serialization across plugin load contexts:
+  AutoDuty's provider signature is `object overrides`; Echo must verify
+  whether passing `Dictionary<string,string>` through Dalamud IPC arrives as
+  `Dictionary<string,string>` or `JObject` (AutoDuty handles both). If
+  serialization/typing fails, fallback to `AutoDuty.SetConfig` only on the
+  leader/one process at a time or use `/ad cfg` local command dispatch
+  (but `SetConfig` saves). Test this early with a real AutoDuty instance.
+- AutoDuty's `GetConfig` returns string form; for JSON/array values it may
+  be inconvenient. Preflight can verify override success via
+  `PushConfigOverrides` returning `true` and optionally `GetConfig` on enum
+  values.
+- `BossMod.Configuration` writes are persistent if save semantics change;
+  AutoDuty uses `save=false` mostly, and restores values via `RestoreValues`.
+  Echo must not mutate BossMod config itself.
+
+## Operational risks in the four-client flow
+
+- **Queue pop timing**: followers must be at the character screen in world
+  and ready; if a client is in a cutscene/loading, it may miss the pop.
+  Echo watches and reports; leader abort/retry policy needed.
+- **Praetorium cutscenes / long MSQ transitions**: movement and duty events
+  can be delayed; timeouts must be generous (the path itself has waits and
+  long walks). Set stuck/timeout thresholds from observed runs, not 5s
+  guesses.
+- **Leader starts AutoDuty before followers are in duty**: leader may begin
+  path early; followers start on entry. Boss walls/combat mostly resync.
+  v1 accepts this; if it causes issues, revisit Echo-side queueing or a
+  delay. No AutoDuty IPC to pause at start.
+- **No step-level barrier**: Echo does not reproduce AutoDuty's step
+  synchronization. If one instance falls behind or dies, it catches up on
+  its own path; Echo monitors state and can abort/retry but cannot jump
+  another client's AutoDuty path index via IPC (`Run/Start` only reset to
+  zero/current; no index setter). This is a known v1 limit; observe real
+  runs before adding deeper path sync.
+- **Duty unlock / level / ilvl / gear**: AutoDuty's IPC `Run` does not
+  re-run all `CanRun` checks (the `/autoduty run` command does; IPC path
+  mostly trusts content dictionary + `Run`). Preflight must check level ≥ 50,
+  duty unlocked, item level ≥ 42 (if available via ECommons/native), and
+  path existence. Characters must have completed MSQ through Praetorium
+  unlock; Duty Finder otherwise rejects queue.
+- **Party invite limits**: frequent invites/declines can hit game rate
+  limits; Echo should invite sequentially with checks and backoff, not spam
+  every frame. Existing stale party/invite prompts must be cleared.
+- **Config file race on plugin shutdown**: all four processes writing
+  auto-duty settings on exit could race; overrides active suppress AutoDuty
+  saves, and Echo itself avoids saves during session. On stop, pop overrides
+  once; do not trigger extra saves simultaneously. Note this is an inherent
+  multi-instance Dalamud risk (AutoDuty stats writes etc.).
+- **Localization**: addon callback indices / prompt matching not English
+  only; prefer native state checks and verified callbacks. Test in the
+  operator's game language.
+- **Wine/Linux**: if the game runs under Wine/Proton, named pipes depend on
+  wineserver; test there if that is the target. TCP loopback fallback can be
+  swapped behind the same transport interface if needed.
+
+## Verification limits (what we could not check here)
+
+- No `dotnet` on this host; nothing was compiled or run.
+- No live FFXIV/Dalamud client; all game/IPC behavior is source-derived and
+  pinned, not runtime-demonstrated.
+- AutoDuty config JSON property names for `multibox` (`Host`, `PipeName`,
+  etc.) and `AutoDutyConfigV2.json` location assume EzConfig/Dalamud path
+  behavior; verify on the operator's installation before relying on file
+  detection.
+- `InfoProxyPartyInvite` / `AddonContentsFinderConfirm` callback indices and
+  `IPartyMember` properties need verification against the installed
+  `FFXIVClientStructs`/Dalamud API 15 build.
+- WrathCombo/BossMod provider behavior can change after the pinned review
+  dates; runtime preflight must probe live channels.
+
+## Source references (pinned)
+
+- AutoDuty active: `https://github.com/erdelf/AutoDuty` commit
+  `322b439b8252352e874a2d6caac9da67ee69bba7`
+  - `AutoDuty/IPC/IPCProvider.cs`
+  - `AutoDuty/Configurations/ConfigurationMain.cs`
+  - `AutoDuty/Configurations/ConfigurationProfileV2.cs`
+  - `AutoDuty/Helpers/ConfigHelper.cs`, `ConfigOverrideHelper.cs`
+  - `AutoDuty/Helpers/ActiveHelpers/QueueHelper.cs`, `ExitDutyHelper.cs`
+  - `AutoDuty/Multibox/MultiboxUtility.cs`, `NamedPipeTransport.cs`,
+    `TcpTransport.cs`, `MultiboxTransport.cs`
+  - `AutoDuty/AutoDuty.cs` (Run, LoopTasks, LoadPath, TerritoryChanged,
+    SetRotationPluginSettings, SetGeneralSettings, CheckFinishing, StopAndResetAll)
+  - `AutoDuty/Paths/(1044) The Praetorium.json`
+  - `AutoDuty/Resources/AutoDuty.json`, `AutoDuty_Passive.json`
+- AutoDuty archived: `https://github.com/ffxivcode/AutoDuty` commit
+  `53f4e7400f9791f4534f803a2ec2d2ff709375ba` (old Config.cs multibox).
+- Sproutwerk skills snapshot: `https://github.com/sproutwerk/skills` commit
+  `c98dd46b2a66dfd47d124bab99ba72fa7afeca8e`.
+- Dalamud reference inside `dalamud` skill: `goatcorp/Dalamud` `43b3411`
+  (15.0.3.9, API 15).
+- WrathCombo skill snapshot: `a457838`, WrathCombo `1.0.4.27`,
+  `WrathCombo.API` `0.5.8`.
+- BossMod skill snapshot: `awgil/ffxiv_bossmod`
+  `c50e67f37aa22f86d064489913ec9887f116accf`, 7.5.8.2.
+- ECommons: `NightmareXIV/ECommons` clone `19c57dbe...` (3.2.1.x line);
+  ECommons.IPC clone `be22c40734df9d9da2338d93dc2abb6605195caa`
+  (2026-12-14) for channel names.
+- XIVAPI v2 lookup 2026-12-23, version `a6763f1ad063eb10`.
