@@ -6,8 +6,9 @@ Verified against the project's `dalamud` skill snapshot: Dalamud `43b3411`
 ## Project setup (API 15)
 
 - SDK: `Dalamud.NET.Sdk/15.0.0` (SDK major == Dalamud API level).
-- Target framework is supplied by the SDK: `net10.0-windows8.0` (AutoDuty's
-  active project uses this too). Requires .NET 10 SDK `10.0.101+`.
+- Target framework is supplied by the SDK: `net10.0-windows` (resolves to
+  `net10.0-windows7.0` in the lock file; AutoDuty's active project sets
+  `net10.0-windows8.0`). Requires .NET 10 SDK `10.0.101+`.
 - `<AssemblyName>` is the plugin **InternalName** and must never change after
   release. The display `Name` is separate. The manifest must be accurate in
   API 15+ (the zip manifest is used as-is).
@@ -15,8 +16,8 @@ Verified against the project's `dalamud` skill snapshot: Dalamud `43b3411`
   `Lumina.Excel`, `FFXIVClientStructs`, `InteropGenerator.Runtime`,
   `Newtonsoft.Json`, and runs DalamudPackager.
 - Local build needs XIVLauncher's dev hooks (`%AppData%\XIVLauncher\addon\Hooks\dev\`
-  or `DALAMUD_HOME` on Linux/Wine). This host currently has no `dotnet`; build
-  verification must happen in the project's dev environment/container.
+  or `DALAMUD_HOME` on Linux/Wine). This repo provides them in Docker via
+  `Dockerfile` + `scripts/dotnet.sh` (see 07); the host itself has no `dotnet`.
 
 ## Plugin lifecycle
 
@@ -163,7 +164,9 @@ public sealed class Plugin : IDalamudPlugin
 
 ## Project constraints for tests
 
-- Host currently lacks `dotnet`; no local build possible in this shell.
+- No host `dotnet`; builds/tests run in Docker through `scripts/dotnet.sh`
+  (Phase 1 skeleton built successfully; test project comes with Phase 2 pure
+  logic).
 - Design pure logic (message framing, session state machine, config
   serialization helpers, handshake/heartbeat/reconnect, stop-condition
   evaluation) so it can be unit-tested with `dotnet test` in CI/dev without

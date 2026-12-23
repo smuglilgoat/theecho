@@ -143,11 +143,42 @@
   wineserver; test there if that is the target. TCP loopback fallback can be
   swapped behind the same transport interface if needed.
 
+## Build environment
+
+Set up on 2026-12-23 in `Dockerfile` + `scripts/dotnet.sh` (container-first;
+no host `dotnet` install).
+
+- Image: `mcr.microsoft.com/dotnet/sdk:10.0` (pulled SDK `10.0.405`).
+- Dalamud dev libraries: downloaded from `goatcorp/dalamud-distrib` pinned by
+  commit `6325c2ca65e59584ca56a090f77c45ad6cd93b27` (`latest.zip`,
+  version `15.0.4.3`, SHA-256
+  `e91ca4fc52599221dd754f54c9c965b17ca8329479047b7da75f44082cdcea96`),
+  unpacked to `/opt/dalamud`, exported as `DALAMUD_HOME`.
+- `scripts/dotnet.sh` rebuilds the image if needed and runs `dotnet` in it
+  as the host UID, mounting the repo at `/src` and a cache at
+  `~/.cache/theecho-nuget`. Default invocation builds
+  `TheEcho/TheEcho.csproj`.
+- Verified commands:
+  - `./scripts/dotnet.sh build TheEcho/TheEcho.csproj` → succeeds, 0 warnings,
+    0 errors (Debug + Release).
+  - `./scripts/dotnet.sh build TheEcho/TheEcho.csproj -c Release` → packaged
+    output under `TheEcho/bin/Release/TheEcho/latest.zip`.
+- Dependency baseline: `Dalamud.NET.Sdk/15.0.0`, `DalamudPackager 15.0.0`,
+  `ECommons 3.2.1.31` (commit `19c57dbe69e6a578a2f9947163bcca6fb5d1772f`;
+  NuGet, MIT) — `TheEcho/packages.lock.json` is committed.
+- Plugin skeleton: `TheEcho/Plugin.cs` (`IDalamudPlugin`, `/theecho` command,
+  window system, ECommons init/dispose), `TheEcho/Windows/MainWindow.cs`,
+  manifest from csproj (`InternalName=TheEcho`, API 15). Orchestration code is
+  not implemented yet.
+
 ## Verification limits (what we could not check here)
 
-- No `dotnet` on this host; nothing was compiled or run.
 - No live FFXIV/Dalamud client; all game/IPC behavior is source-derived and
-  pinned, not runtime-demonstrated.
+  pinned, not runtime-demonstrated. Only the build/package step was verified
+  in Docker.
+- No `dotnet`/Dalamud SDK on the host itself; builds go through
+  `scripts/dotnet.sh` (Docker). Live four-client verification still needs a
+  Windows/Wine game environment.
 - AutoDuty config JSON property names for `multibox` (`Host`, `PipeName`,
   etc.) and `AutoDutyConfigV2.json` location assume EzConfig/Dalamud path
   behavior; verify on the operator's installation before relying on file

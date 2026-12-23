@@ -79,24 +79,19 @@ AutoDuty (`DeathHelper`), and cutscenes are long/unskippable in this MSQ duty.
   config windows or ImGui helpers shorter; see plan for the dependency choice.
   We will not copy code from AutoDuty (unlicensed/default copyright).
 
-## Open questions for the operator
+## Resolved decisions (2026-12-23)
 
-These do not block the knowledge base or the architecture skeleton, but should
-be confirmed before the session-state polish:
-
-1. **Stop conditions**: is "N completed runs" enough for v1, or do you also
-   need time limit, item/level gates, or stop-on-failure budget? (Default plan:
-   completed runs + a failure/timeout safety stop.)
-2. **Role composition**: allow any four jobs (force
-   `OverridePartyValidation=true`) or require tank + healer + 2 DPS?
-3. **Cross-world or same-world** characters? Same-world assumed for v1.
-4. **After the final stop**: should Echo leave the party / log out characters,
-   or only stop AutoDuty and leave the duty? (Default: stop AutoDuty, exit
-   duty, leave party untouched; operator can decide.)
-5. **AutoDuty multibox off** acceptable as the design (Echo owns sync)?
-6. **Build/verification environment**: the current host has no `dotnet` on
-   PATH and no `DALAMUD_HOME`; where should builds run (container/dev client),
-   and is a live four-client test scope included in the first pass?
+- **Stop conditions**: `N` completed runs is enough for v1. No time/item gates;
+  keep a failure/timeout safety abort only as a technical guard.
+- **Party composition**: any four jobs allowed; force
+  `DutyConfig.OverridePartyValidation=true` for the session.
+- **World scope**: same-world party only for v1.
+- **Auto-verify/end**: after the final run, only stop AutoDuty and leave the
+  duty. Do not leave the party or log characters out.
+- **AutoDuty multibox**: stays OFF; The Echo owns cross-instance sync.
+- **Build environment**: set up in Docker via `Dockerfile` +
+  `scripts/dotnet.sh` (`.NET 10 SDK` + pinned Dalamud distrib, see
+  [README](../kb/07-risks-and-provenance.md#build-environment)).
 
 ## Terminology
 

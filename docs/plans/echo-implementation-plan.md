@@ -281,10 +281,21 @@ can be tested without a game client.
 - Build live verification depends on a dev environment not present in this
   shell (no `dotnet`); this is the main pending dependency.
 
+## Current status and resolved operator decisions (2026-12-23)
+
+Phase 0 decisions are settled:
+
+- stop condition for v1 = `N` completed runs (keep technical failure/timeout
+  abort only);
+- any four jobs allowed (`DutyConfig.OverridePartyValidation=true`);
+- same-world only for v1;
+- final stop = stop AutoDuty and leave the duty only (keep party intact, no
+  logout);
+- AutoDuty built-in multibox stays OFF; Echo owns sync;
+- build environment set up in Docker (`Dockerfile`, `scripts/dotnet.sh`) and
+  Phase 1 skeleton built successfully (see README).
+
 ## Open questions blocking polish (not skeleton)
 
-1. Stop conditions beyond target run count?
-2. Require tank+healer+2DPS or allow any composition?
-3. Same-world only for v1? (assumed yes)
-4. Leave party / logout after final stop or only leave duty?
-5. Build/test environment/container and access to a four-client test setup.
+None blocking. Remaining operational inputs for live verification: access to
+a four-client test setup and game language/addon build details.
