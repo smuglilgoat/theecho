@@ -1,0 +1,45 @@
+{
+  "skills": {
+    "clientstructs": {
+      "commit": "c98dd46b2a66dfd47d124bab99ba72fa7afeca8e",
+      "computedHash": "bd7877eae5ff0d5adfd1416bff61f1d13485874fad5d992a4d15123f87af025f",
+      "installMode": "copy",
+      "skillPath": "skills/clientstructs/SKILL.md",
+      "source": "sproutwerk/skills",
+      "sourceType": "github"
+    },
+    "dalamud": {
+      "commit": "c98dd46b2a66dfd47d124bab99ba72fa7afeca8e",
+      "computedHash": "ac8d0f64eaff46d6159a15f1866969d9abf1baab9838660979ba7fcf763ebdc1",
+      "installMode": "copy",
+      "skillPath": "skills/dalamud/SKILL.md",
+      "source": "sproutwerk/skills",
+      "sourceType": "github"
+    },
+    "dalamudimgui": {
+      "commit": "c98dd46b2a66dfd47d124bab99ba72fa7afeca8e",
+      "computedHash": "5c1bf5aebd23e5e7d915ea2df88b1d384a44cacc1744cc82940a49722c891ca7",
+      "installMode": "copy",
+      "skillPath": "skills/dalamudimgui/SKILL.md",
+      "source": "sproutwerk/skills",
+      "sourceType": "github"
+    },
+    "ecommons": {
+      "commit": "c98dd46b2a66dfd47d124bab99ba72fa7afeca8e",
+      "computedHash": "63a19c0f38c08ad23f4bda36af65f73c814f0d50a021d7f6a097fea372082e4e",
+      "installMode": "copy",
+      "skillPath": "skills/ecommons/SKILL.md",
+      "source": "sproutwerk/skills",
+      "sourceType": "github"
+    },
+    "xivapi": {
+      "commit": "c98dd46b2a66dfd47d124bab99ba72fa7afeca8e",
+      "computedHash": "d95de62fa8a1968cdce359ec60157d4f6249c0cb5c6e687f702ee739e1ae4a5c",
+      "installMode": "copy",
+      "skillPath": "skills/xivapi/SKILL.md",
+      "source": "sproutwerk/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
