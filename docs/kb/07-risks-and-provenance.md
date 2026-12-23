@@ -248,6 +248,20 @@ the game:
   `FFXIVClientStructs`/Dalamud API 15 build.
 - WrathCombo/BossMod provider behavior can change after the pinned review
   dates; runtime preflight must probe live channels.
+- Live finding 2026-12-23 (path desync): leader profile selected an old W2W
+  AutoDuty path while reset followers only had and selected the regular
+  `(1044) The Praetorium.json` path; different first moves/combat timing
+  caused followers to freeze during party combat, get moved by party area
+  transitions while their path index stayed behind, then run back into walls.
+  Fix: `AutoDutyPathSelector` (ECommons `DalamudReflector` reflection on
+  AutoDuty's current profile `Meta.PathSelectionsByPath`) forces `1044` to
+  `(1044) The Praetorium.json` for `All` jobs on every instance and restores
+  the previous mapping on cleanup; preflight checks that path file exists.
+  Confirm live: all four logs must show the same path selection and same first
+  MoveTo/terminal sequence; no `Stuck pathfinding` path-index desync.
+- Known remaining risk: if one follower still stalls behind while the party
+  triggers a terminal, AutoDuty has no IPC step index to resync from; guide
+  manual intervention only if logs show that after the path-unification fix.
 
 ## Source references (pinned)
 

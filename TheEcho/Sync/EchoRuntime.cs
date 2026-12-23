@@ -40,6 +40,7 @@ public sealed class EchoRuntime : IDisposable
     private readonly AutoDutyClient autoDuty;
     private readonly GameStateReader stateReader;
     private readonly AddonActions addons;
+    private readonly AutoDutyPathSelector pathSelector;
     private readonly FrameworkPump pump;
     private readonly LeaderHostAdapter leaderHost;
     private readonly FollowerHostAdapter followerHost;
@@ -88,6 +89,7 @@ public sealed class EchoRuntime : IDisposable
         this.autoDuty = autoDuty ?? throw new ArgumentNullException(nameof(autoDuty));
         this.stateReader = stateReader ?? throw new ArgumentNullException(nameof(stateReader));
         this.addons = addons ?? throw new ArgumentNullException(nameof(addons));
+        this.pathSelector = new AutoDutyPathSelector(log);
         this.pump = new FrameworkPump(ex =>
         {
             this.LastError = ex.Message;
@@ -380,6 +382,8 @@ public sealed class EchoRuntime : IDisposable
 
         if (previousRole != EchoRole.None)
             this.LocalStopCleanup(stopAutoDuty: true);
+        else
+            this.pathSelector.Restore();
 
         PipeLeaderTransport? leader = this.leaderTransport;
         PipeFollowerTransport? follower = this.followerTransport;
@@ -585,6 +589,9 @@ public sealed class EchoRuntime : IDisposable
         IpcValueResult<bool> push = this.autoDuty.PushConfigOverrides(this.activeSessionConfig.AutoDutyOverrides);
         if (!push.Ok || !push.Value)
             return $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
+
+        if (!this.pathSelector.Apply(TargetTerritory, AutoDutyConfigInspector.PreferredPraetoriumPathFile, out string? pathError))
+            return pathError ?? "AutoDuty path selection override failed";
 
         this.overridesApplied = true;
         IpcCallResult leveling = this.autoDuty.SetLevelingMode(0);
@@ -997,6 +1004,8 @@ public sealed class EchoRuntime : IDisposable
 
     private void LocalStopCleanup(bool stopAutoDuty)
     {
+        this.pathSelector.Restore();
+
         if (stopAutoDuty)
         {
             IpcCallResult stop = this.autoDuty.Stop();

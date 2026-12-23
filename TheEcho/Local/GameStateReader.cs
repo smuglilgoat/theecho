@@ -209,6 +209,12 @@ public sealed class GameStateReader
             "AutoDuty Praetorium path present",
             o.AutoDutyAvailable && o.AutoDutyPathExists,
             o.AutoDutyAvailable ? (o.AutoDutyPathExists ? null : "territory 1044 path not loaded") : o.AutoDutyError);
+        (bool preferredPathPresent, string? preferredPathError) = this.CheckPreferredPathFile();
+        report.Add(
+            "autoduty-path-file",
+            "AutoDuty preferred path file present",
+            preferredPathPresent,
+            preferredPathError);
         report.Add(
             "autoduty-config",
             "AutoDuty config readable",
@@ -305,6 +311,23 @@ public sealed class GameStateReader
         error ??= result.Error;
         value = false;
         return false;
+    }
+
+    private (bool Present, string? Error) CheckPreferredPathFile()
+    {
+        try
+        {
+            string path = Path.Combine(
+                AutoDutyConfigInspector.GetPathsDirectory(this.pluginInterface.GetPluginConfigDirectory()),
+                AutoDutyConfigInspector.PreferredPraetoriumPathFile);
+            return File.Exists(path)
+                ? (true, null)
+                : (false, $"missing {AutoDutyConfigInspector.PreferredPraetoriumPathFile}");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
     }
 
     private (bool? Unlocked, string? Error) ReadDutyUnlocked()

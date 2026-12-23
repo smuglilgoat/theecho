@@ -213,6 +213,47 @@ Fixes applied in runtime:
   seconds of completion, **Last session** reaches Completed/Queued, and the
   second run still has AutoDuty overrides active.
 
+## Live finding 2 (2026-12-23) — path desync between leader and reset followers
+
+Logs from `assets/` showed the four clients were on **different AutoDuty path
+files**:
+
+- Leader's older profile (`Migrated`) had `Meta.PathSelectionsByPath` for 1044
+  selecting `(1044) The Praetorium - W2W 20241027 Ritsuko.json` for its job
+  (`Selecting path 0 from 5`; first MoveTo `186.77, 186, -29.41`).
+- Followers were reset to clean AutoDuty data. Their `paths/` only had the
+  current upstream `(1044) The Praetorium.json` (the W2W files were removed
+  upstream / absent after reset), and their fresh profile had no path mapping,
+  so they selected the regular path (first MoveTo `159.29, 185.78, -4.95`).
+- Leader pulled the first pack before followers reached their regular-path
+  step; followers entered `Waiting For Combat` and stopped pathing. Party
+  teleports/terminals then moved them physically ahead while their AutoDuty
+  path index remained at old steps; they repeatedly tried to run back to old
+  coordinates (vnavmesh pathfind from e.g. Y=76 or Y=-104 back to Y=185,
+  `Stuck pathfinding`, navmesh rebuilds, `Return action not available`) and were
+  minutes behind. Only after manual area teleports did they finish.
+- Note: each client here used a separate data directory
+  (`AltData/Alt1..3/pluginConfigs`) — plugin configs are not necessarily shared
+  across instances.
+
+Fix applied:
+- New `AutoDutyPathSelector` (`TheEcho/Local`) uses ECommons
+  `DalamudReflector` + reflection on AutoDuty's live `ConfigurationMain` /
+  current profile `Meta.PathSelectionsByPath` to force territory `1044` to
+  `(1044) The Praetorium.json` with `JobWithRole.All` for every job on every
+  instance (auto duty IPC cannot set dictionary config values). The previous
+  mapping is saved and restored on cleanup/role change.
+- `EchoRuntime.ApplySessionOverrides` applies the path selector along with
+  `PushConfigOverrides` + `SetLevelingMode(0)` before Prepare/QueueRun/
+  StartNavigation; failure aborts with an explicit error instead of desyncing.
+- Preflight adds `AutoDuty preferred path file present` checking the sibling
+  `AutoDuty/paths/(1044) The Praetorium.json` file.
+- Also `ECommonsMain.Init(..., ECommons.Module.DalamudReflector)` enabled so the
+  reflector is initialized.
+- Rerun N=1/N=2 live and confirm `/xllog` shows `Forced AutoDuty path selection
+  for territory 1044: (1044) The Praetorium.json` on all four clients and that
+  all four follow the same first MoveTo/terminal sequence together.
+
 ## Known limitations to watch during verification
 
 - No step-level AutoDuty sync: run-level gating only; watch for a lagging

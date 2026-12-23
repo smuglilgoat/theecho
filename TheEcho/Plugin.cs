@@ -31,7 +31,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public Plugin()
     {
-        ECommonsMain.Init(PluginInterface, this);
+        ECommonsMain.Init(PluginInterface, this, ECommons.Module.DalamudReflector);
         this.dutyTracker = new DutyTracker(Svc.DutyState, Svc.ClientState);
         this.autoDuty = new AutoDutyClient(PluginInterface);
         var addonActions = new AddonActions(Log);

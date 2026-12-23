@@ -14,6 +14,9 @@ public sealed class AutoDutyConfigInspectorTests : IDisposable
         string path = AutoDutyConfigInspector.GetConfigPath(Path.Combine(this.tempDir, "TheEcho"));
 
         Assert.Equal(Path.Combine(this.tempDir, "AutoDuty", "AutoDutyConfigV2.json"), path);
+        Assert.Equal(
+            Path.Combine(this.tempDir, "AutoDuty", "paths"),
+            AutoDutyConfigInspector.GetPathsDirectory(Path.Combine(this.tempDir, "TheEcho")));
     }
 
     [Fact]

@@ -10,15 +10,22 @@ public sealed record AutoDutyConfigState(bool FileFound, bool Host, string PipeN
 public static class AutoDutyConfigInspector
 {
     public const string DefaultPipeName = "AutoDutyPipe";
+    public const string PreferredPraetoriumPathFile = "(1044) The Praetorium.json";
 
-    public static string GetConfigPath(string echoConfigDirectory)
+    public static string GetAutoDutyDirectory(string echoConfigDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(echoConfigDirectory);
         string? parent = Path.GetDirectoryName(echoConfigDirectory);
         if (string.IsNullOrEmpty(parent))
             throw new ArgumentException("Echo config directory has no parent.", nameof(echoConfigDirectory));
-        return Path.Combine(parent, "AutoDuty", "AutoDutyConfigV2.json");
+        return Path.Combine(parent, "AutoDuty");
     }
+
+    public static string GetConfigPath(string echoConfigDirectory) =>
+        Path.Combine(GetAutoDutyDirectory(echoConfigDirectory), "AutoDutyConfigV2.json");
+
+    public static string GetPathsDirectory(string echoConfigDirectory) =>
+        Path.Combine(GetAutoDutyDirectory(echoConfigDirectory), "paths");
 
     public static AutoDutyConfigState InspectFile(string path)
     {
