@@ -21,6 +21,7 @@ public sealed class MainWindow : Window, IDisposable
     private string groupInput;
     private int runsInput;
     private int lastKnownTargetRuns;
+    private IReadOnlyList<string>? availablePaths;
     private string? actionError;
 
     public MainWindow(EchoRuntime runtime, IPluginLog log)
@@ -118,8 +119,28 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         bool idle = leader is null || leader.Phase == LeaderPhase.Idle;
+        IReadOnlyList<string> paths = this.availablePaths ??= this.runtime.GetAvailablePraetoriumPaths();
+        string selectedPath = this.runtime.SelectedPathFileName;
         using (ImRaii.Disabled(!idle))
         {
+            ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+            if (ImGui.BeginCombo("##praetoriumPath", selectedPath))
+            {
+                foreach (string path in paths)
+                {
+                    bool selected = string.Equals(path, selectedPath, StringComparison.OrdinalIgnoreCase);
+                    if (ImGui.Selectable(path, selected))
+                        this.CallAction(() => this.runtime.SetPathFileNameAsync(path), "Set AutoDuty path");
+                    if (selected)
+                        ImGui.SetItemDefaultFocus();
+                }
+
+                ImGui.EndCombo();
+            }
+
+            ImGui.SameLine();
+            ImGui.TextUnformatted("AutoDuty path (same on all four)");
+
             ImGui.SetNextItemWidth(100 * ImGuiHelpers.GlobalScale);
             int value = this.runsInput;
             if (ImGui.InputInt("##targetRuns", ref value) && value != this.runsInput)
@@ -244,6 +265,7 @@ public sealed class MainWindow : Window, IDisposable
             this.CallAction(
                 () =>
                 {
+                    this.availablePaths = null;
                     this.runtime.RefreshPreflight();
                     return Task.CompletedTask;
                 },

@@ -168,10 +168,13 @@ public sealed class LeaderSessionTests
         await rig.ConnectArmedAsync();
 
         rig.Session.SetTargetRunsBeforeStart(3);
+        rig.Session.SetPathFileNameBeforeStart("(1044) Test Path.json");
         SessionConfig config = await rig.Session.StartAsync();
 
         Assert.Equal(3, config.TargetRuns);
+        Assert.Equal("(1044) Test Path.json", config.PathFileName);
         Assert.Throws<InvalidOperationException>(() => rig.Session.SetTargetRunsBeforeStart(4));
+        Assert.Throws<InvalidOperationException>(() => rig.Session.SetPathFileNameBeforeStart("(1044) Other.json"));
     }
 
     [Fact]

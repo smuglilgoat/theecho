@@ -172,9 +172,10 @@ public sealed class GameStateReader
         };
     }
 
-    public PreflightReport CapturePreflight(SessionConfig? config = null)
+    public PreflightReport CapturePreflight(SessionConfig? config = null, string? pathFileName = null)
     {
         LocalObservation o = this.Observe(includePreflightProbes: true);
+        string effectivePathFile = pathFileName ?? config?.PathFileName ?? SessionDefaults.PreferredPraetoriumPathFile;
         var report = new PreflightReport();
 
         report.Add(
@@ -209,10 +210,10 @@ public sealed class GameStateReader
             "AutoDuty Praetorium path present",
             o.AutoDutyAvailable && o.AutoDutyPathExists,
             o.AutoDutyAvailable ? (o.AutoDutyPathExists ? null : "territory 1044 path not loaded") : o.AutoDutyError);
-        (bool preferredPathPresent, string? preferredPathError) = this.CheckPreferredPathFile();
+        (bool preferredPathPresent, string? preferredPathError) = this.CheckPreferredPathFile(effectivePathFile);
         report.Add(
             "autoduty-path-file",
-            "AutoDuty preferred path file present",
+            $"AutoDuty path file present ({effectivePathFile})",
             preferredPathPresent,
             preferredPathError);
         report.Add(
@@ -313,16 +314,30 @@ public sealed class GameStateReader
         return false;
     }
 
-    private (bool Present, string? Error) CheckPreferredPathFile()
+    public IReadOnlyList<string> GetAvailablePraetoriumPathFiles()
+    {
+        try
+        {
+            string directory = AutoDutyConfigInspector.GetPathsDirectory(this.pluginInterface.GetPluginConfigDirectory());
+            return AutoDutyConfigInspector.ListPraetoriumPathFiles(directory);
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug($"Enumerating AutoDuty path files failed: {ex.Message}");
+            return [SessionDefaults.PreferredPraetoriumPathFile];
+        }
+    }
+
+    private (bool Present, string? Error) CheckPreferredPathFile(string pathFileName)
     {
         try
         {
             string path = Path.Combine(
                 AutoDutyConfigInspector.GetPathsDirectory(this.pluginInterface.GetPluginConfigDirectory()),
-                AutoDutyConfigInspector.PreferredPraetoriumPathFile);
+                pathFileName);
             return File.Exists(path)
                 ? (true, null)
-                : (false, $"missing {AutoDutyConfigInspector.PreferredPraetoriumPathFile}");
+                : (false, $"missing {pathFileName}");
         }
         catch (Exception ex)
         {

@@ -36,7 +36,7 @@ public sealed class Plugin : IDalamudPlugin
         this.autoDuty = new AutoDutyClient(PluginInterface);
         var addonActions = new AddonActions(Log);
         this.stateReader = new GameStateReader(PluginInterface, this.autoDuty, this.dutyTracker, Log);
-        this.runtime = new EchoRuntime(Log, this.autoDuty, this.stateReader, addonActions);
+        this.runtime = new EchoRuntime(PluginInterface, Log, this.autoDuty, this.stateReader, addonActions);
         this.mainWindow = new MainWindow(this.runtime, Log);
 
         this.windowSystem.AddWindow(this.mainWindow);

@@ -1,6 +1,8 @@
 using System.Reflection;
+using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using ECommons.Reflection;
+using TheEcho.Core.Sync;
 
 namespace TheEcho.Local;
 
@@ -13,6 +15,7 @@ namespace TheEcho.Local;
 public sealed class AutoDutyPathSelector
 {
     private readonly IPluginLog log;
+    private readonly IDalamudPluginInterface pluginInterface;
     private bool applied;
     private object? selections;
     private PropertyInfo? indexer;
@@ -20,17 +23,35 @@ public sealed class AutoDutyPathSelector
     private object? previousValue;
     private bool hadPrevious;
     private uint appliedTerritory;
+    private string appliedPathFileName = string.Empty;
 
-    public AutoDutyPathSelector(IPluginLog log) => this.log = log ?? throw new ArgumentNullException(nameof(log));
+    public AutoDutyPathSelector(IPluginLog log, IDalamudPluginInterface pluginInterface)
+    {
+        this.log = log ?? throw new ArgumentNullException(nameof(log));
+        this.pluginInterface = pluginInterface ?? throw new ArgumentNullException(nameof(pluginInterface));
+    }
 
     public bool Apply(uint territoryType, string pathFileName, out string? error)
     {
         error = null;
         if (this.applied)
-            return true;
+        {
+            if (this.appliedTerritory == territoryType && string.Equals(this.appliedPathFileName, pathFileName, StringComparison.OrdinalIgnoreCase))
+                return true;
+            this.Restore();
+        }
 
         try
         {
+            string pathOnDisk = Path.Combine(
+                AutoDutyConfigInspector.GetPathsDirectory(this.pluginInterface.GetPluginConfigDirectory()),
+                pathFileName);
+            if (!File.Exists(pathOnDisk))
+            {
+                error = $"AutoDuty path file not found on this client: {pathFileName}";
+                return false;
+            }
+
             if (!DalamudReflector.TryGetDalamudPlugin("AutoDuty", out object plugin, suppressErrors: true, ignoreCache: true))
             {
                 error = "AutoDuty path selection override failed: AutoDuty plugin instance not available";
@@ -78,6 +99,7 @@ public sealed class AutoDutyPathSelector
             this.previousValue = getArgs[1];
             this.hadPrevious = had;
             this.appliedTerritory = territoryType;
+            this.appliedPathFileName = pathFileName;
 
             indexerProperty.SetValue(selectionsObject, inner, [territoryType]);
             this.applied = true;
@@ -125,6 +147,7 @@ public sealed class AutoDutyPathSelector
             this.remove = null;
             this.previousValue = null;
             this.hadPrevious = false;
+            this.appliedPathFileName = string.Empty;
         }
     }
 }

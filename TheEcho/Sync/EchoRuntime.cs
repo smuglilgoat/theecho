@@ -1,4 +1,5 @@
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using ECommons.DalamudServices;
 using TheEcho.Core.Sessions;
@@ -36,6 +37,7 @@ public sealed class EchoRuntime : IDisposable
     private const uint TargetTerritory = GameStateReader.PraetoriumTerritory;
     private const int TargetLoopsPerQueue = 1;
 
+    private readonly IDalamudPluginInterface pluginInterface;
     private readonly IPluginLog log;
     private readonly AutoDutyClient autoDuty;
     private readonly GameStateReader stateReader;
@@ -68,6 +70,7 @@ public sealed class EchoRuntime : IDisposable
     private DateTime lastPollUtc = DateTime.MinValue;
     private DateTime lastAddonUtc = DateTime.MinValue;
     private int followerRunNumber;
+    private string selectedPathFileName = SessionDefaults.PreferredPraetoriumPathFile;
     private int lastSessionCompletedRuns;
     private StopReason lastSessionStopReason = StopReason.None;
     private LeaderPhase? lastSessionPhase;
@@ -80,16 +83,18 @@ public sealed class EchoRuntime : IDisposable
     private bool disposed;
 
     public EchoRuntime(
+        IDalamudPluginInterface pluginInterface,
         IPluginLog log,
         AutoDutyClient autoDuty,
         GameStateReader stateReader,
         AddonActions addons)
     {
+        this.pluginInterface = pluginInterface ?? throw new ArgumentNullException(nameof(pluginInterface));
         this.log = log ?? throw new ArgumentNullException(nameof(log));
         this.autoDuty = autoDuty ?? throw new ArgumentNullException(nameof(autoDuty));
         this.stateReader = stateReader ?? throw new ArgumentNullException(nameof(stateReader));
         this.addons = addons ?? throw new ArgumentNullException(nameof(addons));
-        this.pathSelector = new AutoDutyPathSelector(log);
+        this.pathSelector = new AutoDutyPathSelector(log, pluginInterface);
         this.pump = new FrameworkPump(ex =>
         {
             this.LastError = ex.Message;
@@ -117,6 +122,7 @@ public sealed class EchoRuntime : IDisposable
     public LeaderPhase? LeaderSessionPhase => this.leaderSession?.Phase;
     public LocalPhase? FollowerPhase => this.followerSession?.Phase;
     public string? SessionId => this.leaderSession?.SessionId ?? this.followerSession?.SessionId;
+    public string SelectedPathFileName => this.selectedPathFileName;
     public int LastSessionCompletedRuns => this.lastSessionCompletedRuns;
     public StopReason LastSessionStopReason => this.lastSessionStopReason;
     public LeaderPhase? LastSessionPhase => this.lastSessionPhase;
@@ -128,9 +134,40 @@ public sealed class EchoRuntime : IDisposable
         SessionConfig? config = this.role == EchoRole.Leader
             ? this.leaderSession?.Config
             : this.followerSession?.Config;
-        PreflightReport report = this.stateReader.CapturePreflight(config);
+        string? path = this.role == EchoRole.Leader
+            ? this.leaderSession?.Config?.PathFileName ?? this.selectedPathFileName
+            : this.followerSession?.Config?.PathFileName ?? this.selectedPathFileName;
+        PreflightReport report = this.stateReader.CapturePreflight(config, path);
         this.LastPreflight = report;
         return report;
+    }
+
+    public IReadOnlyList<string> GetAvailablePraetoriumPaths() =>
+        this.stateReader.GetAvailablePraetoriumPathFiles();
+
+    public Task SetPathFileNameAsync(string pathFileName)
+    {
+        this.ThrowIfDisposed();
+        if (string.IsNullOrWhiteSpace(pathFileName))
+            throw new ArgumentException("Path file name is required.", nameof(pathFileName));
+
+        if (this.role == EchoRole.Leader &&
+            this.leaderSession is { } session &&
+            session.Phase != LeaderPhase.Idle)
+        {
+            throw new InvalidOperationException("Cannot change AutoDuty path while a session is active.");
+        }
+
+        IReadOnlyList<string> available = this.stateReader.GetAvailablePraetoriumPathFiles();
+        string? match = available.FirstOrDefault(
+            name => string.Equals(name, pathFileName, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+            throw new ArgumentException($"AutoDuty path file not found: {pathFileName}", nameof(pathFileName));
+
+        this.selectedPathFileName = match;
+        if (this.role == EchoRole.Leader && this.leaderSession is { } idleSession && idleSession.Phase == LeaderPhase.Idle)
+            idleSession.SetPathFileNameBeforeStart(match);
+        return Task.CompletedTask;
     }
 
     public IReadOnlyList<LeaderPeerView> GetLeaderPeerViews()
@@ -449,6 +486,7 @@ public sealed class EchoRuntime : IDisposable
             throw new InvalidOperationException("Leader character is not loaded.");
 
         this.leaderSession = new LeaderSession(this.selfPeer, new StopConditions(this.targetRuns), this.leaderHost);
+        this.leaderSession.SetPathFileNameBeforeStart(this.selectedPathFileName);
         this.leaderPrepared = false;
         this.leaderPrepareError = null;
         this.leaderRunError = null;
@@ -590,7 +628,7 @@ public sealed class EchoRuntime : IDisposable
         if (!push.Ok || !push.Value)
             return $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
 
-        if (!this.pathSelector.Apply(TargetTerritory, AutoDutyConfigInspector.PreferredPraetoriumPathFile, out string? pathError))
+        if (!this.pathSelector.Apply(TargetTerritory, this.activeSessionConfig.PathFileName, out string? pathError))
             return pathError ?? "AutoDuty path selection override failed";
 
         this.overridesApplied = true;
@@ -862,7 +900,7 @@ public sealed class EchoRuntime : IDisposable
             error = this.ApplySessionOverrides();
         }
 
-        PreflightReport report = this.stateReader.CapturePreflight(config);
+        PreflightReport report = this.stateReader.CapturePreflight(config, config?.PathFileName);
         this.LastPreflight = report;
         error ??= report.Passed ? null : report.FailureSummary;
 
@@ -956,7 +994,7 @@ public sealed class EchoRuntime : IDisposable
             error = this.ApplySessionOverrides();
         }
 
-        PreflightReport report = this.stateReader.CapturePreflight(config);
+        PreflightReport report = this.stateReader.CapturePreflight(config, config?.PathFileName);
         this.LastPreflight = report;
         error ??= report.Passed ? null : report.FailureSummary;
 

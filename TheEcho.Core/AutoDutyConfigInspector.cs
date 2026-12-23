@@ -10,7 +10,7 @@ public sealed record AutoDutyConfigState(bool FileFound, bool Host, string PipeN
 public static class AutoDutyConfigInspector
 {
     public const string DefaultPipeName = "AutoDutyPipe";
-    public const string PreferredPraetoriumPathFile = "(1044) The Praetorium.json";
+    public const string PreferredPraetoriumPathFile = SessionDefaults.PreferredPraetoriumPathFile;
 
     public static string GetAutoDutyDirectory(string echoConfigDirectory)
     {
@@ -26,6 +26,21 @@ public static class AutoDutyConfigInspector
 
     public static string GetPathsDirectory(string echoConfigDirectory) =>
         Path.Combine(GetAutoDutyDirectory(echoConfigDirectory), "paths");
+
+    public static IReadOnlyList<string> ListPraetoriumPathFiles(string pathsDirectory)
+    {
+        string[] fallback = [SessionDefaults.PreferredPraetoriumPathFile];
+        if (!Directory.Exists(pathsDirectory))
+            return fallback;
+
+        List<string> files = Directory.EnumerateFiles(pathsDirectory, "(1044)*.json")
+            .Select(path => Path.GetFileName(path)!)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (!files.Contains(SessionDefaults.PreferredPraetoriumPathFile, StringComparer.OrdinalIgnoreCase))
+            files.Insert(0, SessionDefaults.PreferredPraetoriumPathFile);
+        return files;
+    }
 
     public static AutoDutyConfigState InspectFile(string path)
     {

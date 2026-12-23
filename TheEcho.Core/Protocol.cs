@@ -8,6 +8,8 @@ public static class ProtocolConstants
 
 public static class SessionDefaults
 {
+    public const string PreferredPraetoriumPathFile = "(1044) The Praetorium.json";
+
     public static Dictionary<string, string> AutoDutyOverrides() => new()
     {
         ["Meta.DutyModeEnum"] = "Regular",
@@ -91,6 +93,7 @@ public sealed class SessionConfig
     public int TargetRuns { get; set; } = 1;
     public string LeaderCid { get; set; } = string.Empty;
     public string[] ExpectedPartyCids { get; set; } = [];
+    public string PathFileName { get; set; } = SessionDefaults.PreferredPraetoriumPathFile;
     public Dictionary<string, string> AutoDutyOverrides { get; set; } = new();
 }
 

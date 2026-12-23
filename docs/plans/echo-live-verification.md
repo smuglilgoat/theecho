@@ -250,8 +250,14 @@ Fix applied:
   `AutoDuty/paths/(1044) The Praetorium.json` file.
 - Also `ECommonsMain.Init(..., ECommons.Module.DalamudReflector)` enabled so the
   reflector is initialized.
+- Leader window adds an **AutoDuty path** dropdown listing the local
+  `AutoDuty/paths/(1044)*.json` files (preferred regular path always listed).
+  The choice is frozen into `SessionConfig.PathFileName` for the session and
+  pushed to all four clients by `AutoDutyPathSelector`; changing it is disabled
+  while a session is active, and preflight checks the selected file exists
+  locally.
 - Rerun N=1/N=2 live and confirm `/xllog` shows `Forced AutoDuty path selection
-  for territory 1044: (1044) The Praetorium.json` on all four clients and that
+  for territory 1044: <selected path>` on all four clients and that
   all four follow the same first MoveTo/terminal sequence together.
 
 ## Known limitations to watch during verification

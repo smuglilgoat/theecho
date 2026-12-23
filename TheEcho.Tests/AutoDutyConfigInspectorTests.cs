@@ -20,6 +20,35 @@ public sealed class AutoDutyConfigInspectorTests : IDisposable
     }
 
     [Fact]
+    public void ListPraetoriumPathFiles_FallsBackToPreferredWhenMissing()
+    {
+        Assert.Equal(
+            [SessionDefaults.PreferredPraetoriumPathFile],
+            AutoDutyConfigInspector.ListPraetoriumPathFiles(Path.Combine(this.tempDir, "missing")));
+    }
+
+    [Fact]
+    public void ListPraetoriumPathFiles_IncludesPreferredAndOrdersNames()
+    {
+        string dir = Path.Combine(this.tempDir, "paths");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "(1044) The Praetorium.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "(1044) The Praetorium - W2W B.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "(1044) The Praetorium - W2W A.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "(9999) Other.json"), "{}");
+
+        IReadOnlyList<string> files = AutoDutyConfigInspector.ListPraetoriumPathFiles(dir);
+
+        Assert.Equal(
+            [
+                "(1044) The Praetorium - W2W A.json",
+                "(1044) The Praetorium - W2W B.json",
+                SessionDefaults.PreferredPraetoriumPathFile,
+            ],
+            files);
+    }
+
+    [Fact]
     public void InspectFile_MissingFile_DefaultsToNotHosted()
     {
         AutoDutyConfigState state = AutoDutyConfigInspector.InspectFile(Path.Combine(this.tempDir, "missing.json"));
