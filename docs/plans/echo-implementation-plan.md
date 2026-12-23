@@ -294,6 +294,9 @@ Phase 0 decisions are settled:
 - AutoDuty built-in multibox stays OFF; Echo owns sync;
 - build environment set up in Docker (`Dockerfile`, `scripts/dotnet.sh`) and
   Phase 1 skeleton built successfully (see README).
+- Phase 2 completed: `TheEcho.Core` (protocol DTOs, frame codec, stop
+  conditions, leader/follower session state machines) with 53 xUnit tests in
+  `TheEcho.Tests`; `dotnet test` and plugin build pass (0 warnings).
 
 ## Open questions blocking polish (not skeleton)
 

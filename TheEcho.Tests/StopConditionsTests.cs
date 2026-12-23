@@ -1,0 +1,83 @@
+using TheEcho.Core.Sessions;
+
+namespace TheEcho.Tests;
+
+public sealed class StopConditionsTests
+{
+    private static readonly DateTimeOffset Start = new(2026, 12, 23, 0, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData(0, 3)]
+    [InlineData(1, 0)]
+    public void Constructor_InvalidArguments_Throws(int target, int failures)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => new StopConditions(target, failures));
+    }
+
+    [Fact]
+    public void Constructor_NonPositiveDuration_Throws()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StopConditions(1, maxDuration: TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void Evaluate_TargetReached_Stops()
+    {
+        var stop = new StopConditions(2);
+        stop.Start(Start);
+
+        Assert.False(stop.Evaluate(Start).ShouldStop);
+        stop.RecordCompletedRun();
+        Assert.False(stop.Evaluate(Start).ShouldStop);
+        stop.RecordCompletedRun();
+
+        Assert.Equal(StopReason.TargetReached, stop.Evaluate(Start).Reason);
+        Assert.Equal(2, stop.CompletedRuns);
+    }
+
+    [Fact]
+    public void RecordCompletedRun_ResetsConsecutiveFailures()
+    {
+        var stop = new StopConditions(2, maxConsecutiveFailures: 2);
+        stop.Start(Start);
+        stop.RecordFailure();
+        stop.RecordCompletedRun();
+        stop.RecordFailure();
+
+        Assert.Equal(1, stop.ConsecutiveFailures);
+        Assert.False(stop.Evaluate(Start).ShouldStop);
+        stop.RecordFailure();
+        Assert.Equal(StopReason.FailureBudgetExceeded, stop.Evaluate(Start).Reason);
+    }
+
+    [Fact]
+    public void Evaluate_FailureBudgetExceeded_Stops()
+    {
+        var stop = new StopConditions(5, maxConsecutiveFailures: 2);
+        stop.Start(Start);
+        stop.RecordFailure();
+        Assert.False(stop.Evaluate(Start).ShouldStop);
+        stop.RecordFailure();
+
+        Assert.Equal(StopReason.FailureBudgetExceeded, stop.Evaluate(Start).Reason);
+    }
+
+    [Fact]
+    public void Evaluate_TimeLimitReached_Stops()
+    {
+        var stop = new StopConditions(1, maxDuration: TimeSpan.FromMinutes(10));
+        Assert.False(stop.Evaluate(Start).ShouldStop); // not started -> no time limit
+        stop.Start(Start);
+
+        Assert.False(stop.Evaluate(Start.AddMinutes(9)).ShouldStop);
+        Assert.Equal(StopReason.TimeLimitReached, stop.Evaluate(Start.AddMinutes(10)).Reason);
+    }
+
+    [Fact]
+    public void Start_CalledTwice_Throws()
+    {
+        var stop = new StopConditions(1);
+        stop.Start(Start);
+        Assert.Throws<InvalidOperationException>(() => stop.Start(Start));
+    }
+}

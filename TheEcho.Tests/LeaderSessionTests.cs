@@ -1,0 +1,422 @@
+using TheEcho.Core.Sessions;
+using TheEcho.Core.Sync;
+
+namespace TheEcho.Tests;
+
+public sealed class LeaderSessionTests
+{
+    private sealed class Rig
+    {
+        public ManualClock Clock { get; } = new();
+        public PeerInfo Leader { get; } = TestData.Peer("leader", "Leader");
+        public PeerInfo[] Followers { get; } =
+        [
+            TestData.Peer("f1", "Follower1"),
+            TestData.Peer("f2", "Follower2"),
+            TestData.Peer("f3", "Follower3"),
+        ];
+
+        public FakeLeaderHost Host { get; } = new();
+        public LeaderTimeouts Timeouts { get; }
+        public StopConditions Stop { get; }
+        public LeaderSession Session { get; }
+
+        public Rig(int targetRuns = 1, LeaderTimeouts? timeouts = null)
+        {
+            this.Timeouts = timeouts ?? new LeaderTimeouts
+            {
+                Preflight = TimeSpan.FromSeconds(10),
+                Party = TimeSpan.FromSeconds(10),
+                Queue = TimeSpan.FromSeconds(10),
+                NavigationStart = TimeSpan.FromSeconds(10),
+                Run = TimeSpan.FromSeconds(10),
+                LeaveDuty = TimeSpan.FromSeconds(10),
+                Stop = TimeSpan.FromSeconds(10),
+            };
+            this.Stop = new StopConditions(targetRuns);
+            int sessionCounter = 0;
+            this.Session = new LeaderSession(
+                this.Leader,
+                this.Stop,
+                this.Host,
+                this.Timeouts,
+                this.Clock.GetNow,
+                () => $"session-{++sessionCounter}");
+        }
+
+        public string[] PartyCids => [this.Leader.ContentId, .. this.Followers.Select(f => f.ContentId)];
+
+        public Message WelcomeFor(string cid) =>
+            this.Host.SentToFollowers.Last(x => x.ContentId == cid && x.Message.Kind == MessageKind.Welcome).Message;
+
+        public async Task ConnectAsync(PeerInfo peer)
+        {
+            await this.Session.ReceiveAsync(new Message
+            {
+                Kind = MessageKind.Hello,
+                SenderCid = peer.ContentId,
+                Peer = peer,
+            });
+        }
+
+        public async Task ConnectAllAsync()
+        {
+            foreach (PeerInfo follower in this.Followers)
+                await this.ConnectAsync(follower);
+        }
+
+        public async Task ConnectArmedAsync()
+        {
+            await this.ConnectAllAsync();
+            foreach (PeerInfo follower in this.Followers)
+                await this.FollowerStateAsync(follower.ContentId, new StateReport { Phase = LocalPhase.Armed }, sessionId: null);
+        }
+
+        public Task FollowerStateAsync(string cid, StateReport state, string? sessionId = null) =>
+            this.Session.ReceiveAsync(new Message
+            {
+                Kind = MessageKind.StateReport,
+                SenderCid = cid,
+                SessionId = sessionId ?? this.Session.SessionId,
+                State = state,
+            });
+
+        public Task SelfStateAsync(StateReport state) => this.Session.ReportSelfStateAsync(state);
+
+        public async Task AllStateAsync(StateReport state)
+        {
+            await this.SelfStateAsync(state);
+            foreach (PeerInfo follower in this.Followers)
+                await this.FollowerStateAsync(follower.ContentId, state);
+        }
+
+        public async Task ReachAsync(LeaderPhase target)
+        {
+            await this.ConnectArmedAsync();
+            await this.Session.StartAsync();
+            if (target == LeaderPhase.Preparing)
+                return;
+
+            await this.AllStateAsync(new StateReport { Phase = LocalPhase.Ready, AutoDutyStopped = true });
+            if (target == LeaderPhase.FormingParty)
+                return;
+
+            await this.AllStateAsync(TestData.Ready(this.PartyCids, this.Leader.ContentId));
+            if (target == LeaderPhase.Queuing)
+                return;
+
+            await this.AllStateAsync(TestData.InDuty());
+            if (target == LeaderPhase.StartingNavigation)
+                return;
+
+            await this.AllStateAsync(TestData.Navigating());
+            if (target == LeaderPhase.Navigating)
+                return;
+
+            await this.AllStateAsync(TestData.CompletedDuty());
+            if (target == LeaderPhase.LeavingDuty)
+                return;
+
+            await this.AllStateAsync(TestData.LeftDuty());
+            if (target == LeaderPhase.Stopping)
+                return;
+
+            await this.AllStateAsync(TestData.Stopped());
+        }
+
+        public int CommandCount(CommandType type) =>
+            this.Host.SentToFollowers.Count(x => x.Message.Kind == MessageKind.Command && x.Message.Command!.Type == type);
+
+        public int ActionCount(LeaderAction action) => this.Host.Actions.Count(a => a == action);
+    }
+
+    [Fact]
+    public async Task Start_RequiresThreeArmedFollowers_AndBuildsConfig()
+    {
+        var rig = new Rig(targetRuns: 2);
+
+        await rig.ConnectAsync(rig.Followers[0]);
+        await rig.ConnectAsync(rig.Followers[1]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Session.StartAsync());
+
+        await rig.ConnectAsync(rig.Followers[2]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Session.StartAsync()); // not armed
+
+        await rig.FollowerStateAsync("f1", new StateReport { Phase = LocalPhase.Armed }, null);
+        await rig.FollowerStateAsync("f2", new StateReport { Phase = LocalPhase.Armed }, null);
+        await rig.FollowerStateAsync("f3", new StateReport { Phase = LocalPhase.Armed }, null);
+
+        SessionConfig config = await rig.Session.StartAsync();
+
+        Assert.Equal(LeaderPhase.Preparing, rig.Session.Phase);
+        Assert.Equal("session-1", rig.Session.SessionId);
+        Assert.Equal(1044u, config.DutyTerritory);
+        Assert.Equal(2, config.TargetRuns);
+        Assert.Equal("leader", config.LeaderCid);
+        Assert.Equal(["leader", "f1", "f2", "f3"], config.ExpectedPartyCids);
+        Assert.Equal("All", config.AutoDutyOverrides["DutyConfig.W2WJobs"]);
+        Assert.Equal(3, rig.Host.SentToFollowers.Count(m => m.Message.Kind == MessageKind.SessionConfig));
+        Assert.Equal(1, rig.ActionCount(LeaderAction.Prepare));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Session.StartAsync());
+    }
+
+    [Fact]
+    public async Task Hello_DuplicateFullOrVersionMismatch_Rejected()
+    {
+        var rig = new Rig();
+        await rig.ConnectAsync(rig.Followers[0]);
+        Assert.Equal(LocalPhase.Connected, rig.Session.PeerStates["f1"].Phase);
+
+        await rig.ConnectAsync(rig.Followers[0]);
+        Assert.Contains("duplicate", rig.WelcomeFor("f1").Error);
+
+        await rig.ConnectAsync(rig.Followers[1]);
+        await rig.ConnectAsync(rig.Followers[2]);
+        PeerInfo fourth = TestData.Peer("f4");
+        await rig.ConnectAsync(fourth);
+        Assert.Contains("three followers", rig.WelcomeFor("f4").Error);
+        Assert.Equal(3, rig.Session.Followers.Count);
+
+        var badVersion = TestData.Peer("bad");
+        badVersion.ProtocolVersion = 99;
+        await rig.ConnectAsync(badVersion);
+        Assert.Contains("unsupported protocol", rig.WelcomeFor("bad").Error);
+
+        await rig.ConnectArmedAsync();
+        await rig.Session.StartAsync();
+        PeerInfo late = TestData.Peer("late");
+        await rig.ConnectAsync(late);
+        Assert.Contains("session active", rig.WelcomeFor("late").Error);
+    }
+
+    [Fact]
+    public async Task PreflightFault_AbortsAndSendsStopToAllFollowers()
+    {
+        var rig = new Rig();
+        await rig.ConnectArmedAsync();
+        await rig.Session.StartAsync();
+        await rig.SelfStateAsync(new StateReport { Phase = LocalPhase.Ready, AutoDutyStopped = true });
+
+        await rig.FollowerStateAsync("f2", new StateReport { Phase = LocalPhase.Faulted, Error = "AutoDuty missing" });
+
+        Assert.Equal(LeaderPhase.Aborted, rig.Session.Phase);
+        Assert.Contains("f2", rig.Session.Error);
+        Assert.Contains("AutoDuty missing", rig.Session.Error);
+        Assert.Equal(0, rig.Session.CompletedRuns);
+        Assert.Equal(3, rig.CommandCount(CommandType.Stop));
+        Assert.Equal(1, rig.ActionCount(LeaderAction.StopLocal));
+        Assert.False(rig.Session.IsActive);
+    }
+
+    [Fact]
+    public async Task PartyFormation_RequiresExactMembersAndLeader_ThenQueues()
+    {
+        var rig = new Rig();
+        await rig.ConnectArmedAsync();
+        await rig.Session.StartAsync();
+        await rig.AllStateAsync(new StateReport { Phase = LocalPhase.Ready, AutoDutyStopped = true });
+
+        Assert.Equal(LeaderPhase.FormingParty, rig.Session.Phase);
+        Assert.Equal(3, rig.CommandCount(CommandType.FormParty));
+        Assert.Equal(1, rig.ActionCount(LeaderAction.FormParty));
+
+        // Missing one member.
+        await rig.AllStateAsync(TestData.Ready(["leader", "f1", "f2"], rig.Leader.ContentId));
+        Assert.Equal(LeaderPhase.FormingParty, rig.Session.Phase);
+
+        // Wrong leader.
+        await rig.AllStateAsync(TestData.Ready(rig.PartyCids, "f1"));
+        Assert.Equal(LeaderPhase.FormingParty, rig.Session.Phase);
+
+        // Correct party.
+        await rig.AllStateAsync(TestData.Ready(rig.PartyCids, rig.Leader.ContentId));
+        Assert.Equal(LeaderPhase.Queuing, rig.Session.Phase);
+        Assert.Equal(1, rig.ActionCount(LeaderAction.QueueRun));
+        Assert.Equal(3, rig.CommandCount(CommandType.AcceptQueue));
+        Assert.All(
+            rig.Host.SentToFollowers.Where(x => x.Message.Command?.Type == CommandType.AcceptQueue),
+            x => Assert.Equal(1, x.Message.Command!.RunNumber));
+    }
+
+    [Fact]
+    public async Task DutyEntry_StartsNavigation_OnlyWhenAllNavigating()
+    {
+        var rig = new Rig();
+        await rig.ReachAsync(LeaderPhase.Queuing);
+        Assert.Equal(0, rig.CommandCount(CommandType.StartNavigation));
+
+        await rig.AllStateAsync(TestData.InDuty());
+        Assert.Equal(LeaderPhase.StartingNavigation, rig.Session.Phase);
+        Assert.Equal(3, rig.CommandCount(CommandType.StartNavigation));
+        Assert.All(
+            rig.Host.SentToFollowers.Where(x => x.Message.Command?.Type == CommandType.StartNavigation),
+            x => Assert.Equal(1, x.Message.Command!.RunNumber));
+
+        StateReport navigating = TestData.Navigating();
+        await rig.SelfStateAsync(navigating);
+        await rig.FollowerStateAsync("f1", navigating);
+        await rig.FollowerStateAsync("f2", navigating);
+        Assert.Equal(LeaderPhase.StartingNavigation, rig.Session.Phase);
+
+        await rig.FollowerStateAsync("f3", navigating);
+        Assert.Equal(LeaderPhase.Navigating, rig.Session.Phase);
+    }
+
+    [Fact]
+    public async Task RunCompletion_ReloopsUntilTarget_ThenStops()
+    {
+        var rig = new Rig(targetRuns: 2);
+        await rig.ReachAsync(LeaderPhase.Navigating);
+        Assert.Equal(0, rig.Session.CompletedRuns);
+
+        await rig.AllStateAsync(TestData.CompletedDuty());
+        Assert.Equal(LeaderPhase.LeavingDuty, rig.Session.Phase);
+        Assert.Equal(0, rig.Session.CompletedRuns);
+
+        await rig.AllStateAsync(TestData.LeftDuty());
+        Assert.Equal(1, rig.Session.CompletedRuns);
+        Assert.Equal(LeaderPhase.Queuing, rig.Session.Phase);
+        Assert.Equal(2, rig.ActionCount(LeaderAction.QueueRun));
+        Assert.Equal(0, rig.CommandCount(CommandType.Stop));
+        Assert.All(
+            rig.Host.SentToFollowers.Where(x => x.Message.Command?.Type == CommandType.AcceptQueue && x.Message.Command.RunNumber == 2),
+            x => Assert.Equal(2, x.Message.Command!.RunNumber));
+        Assert.Equal(6, rig.CommandCount(CommandType.AcceptQueue));
+
+        await rig.AllStateAsync(TestData.InDuty());
+        await rig.AllStateAsync(TestData.Navigating());
+        await rig.AllStateAsync(TestData.CompletedDuty());
+        await rig.AllStateAsync(TestData.LeftDuty());
+
+        Assert.Equal(2, rig.Session.CompletedRuns);
+        Assert.Equal(LeaderPhase.Stopping, rig.Session.Phase);
+        Assert.Equal(StopReason.TargetReached, rig.Session.StopReason);
+        Assert.Equal(3, rig.CommandCount(CommandType.Stop));
+        Assert.Equal(1, rig.ActionCount(LeaderAction.StopLocal));
+
+        await rig.AllStateAsync(TestData.Stopped());
+        Assert.Equal(LeaderPhase.Completed, rig.Session.Phase);
+        Assert.False(rig.Session.IsActive);
+    }
+
+    [Theory]
+    [InlineData(LeaderPhase.Preparing)]
+    [InlineData(LeaderPhase.FormingParty)]
+    [InlineData(LeaderPhase.Queuing)]
+    [InlineData(LeaderPhase.StartingNavigation)]
+    [InlineData(LeaderPhase.Navigating)]
+    [InlineData(LeaderPhase.LeavingDuty)]
+    [InlineData(LeaderPhase.Stopping)]
+    public async Task PhaseTimeout_Aborts(LeaderPhase target)
+    {
+        var rig = new Rig();
+        await rig.ReachAsync(target);
+        Assert.Equal(target, rig.Session.Phase);
+
+        rig.Clock.Advance(TimeSpan.FromSeconds(11));
+        await rig.Session.TickAsync();
+
+        Assert.Equal(LeaderPhase.Aborted, rig.Session.Phase);
+        Assert.Contains("timed out", rig.Session.Error);
+        Assert.True(rig.ActionCount(LeaderAction.StopLocal) >= 1);
+    }
+
+    [Fact]
+    public async Task Tick_BeforeTimeout_DoesNotAbort()
+    {
+        var rig = new Rig();
+        await rig.ReachAsync(LeaderPhase.Navigating);
+
+        rig.Clock.Advance(TimeSpan.FromSeconds(9));
+        await rig.Session.TickAsync();
+
+        Assert.Equal(LeaderPhase.Navigating, rig.Session.Phase);
+    }
+
+    [Fact]
+    public async Task FollowerDisconnect_AbortsAndStopsRemainingFollowers()
+    {
+        var rig = new Rig();
+        await rig.ReachAsync(LeaderPhase.Navigating);
+
+        await rig.Session.OnFollowerDisconnectedAsync("f2");
+
+        Assert.Equal(LeaderPhase.Aborted, rig.Session.Phase);
+        Assert.Contains("f2 disconnected", rig.Session.Error);
+        Assert.Equal(2, rig.Session.Followers.Count);
+        Assert.False(rig.Session.Followers.ContainsKey("f2"));
+        List<(string ContentId, Message Message)> stops =
+            rig.Host.SentToFollowers.Where(x => x.Message.Kind == MessageKind.Command && x.Message.Command!.Type == CommandType.Stop).ToList();
+        Assert.Equal(2, stops.Count);
+        Assert.DoesNotContain(stops, x => x.ContentId == "f2");
+        Assert.Contains(stops, x => x.ContentId == "f1");
+        Assert.Contains(stops, x => x.ContentId == "f3");
+        Assert.Equal(1, rig.ActionCount(LeaderAction.StopLocal));
+    }
+
+    [Fact]
+    public async Task StaleSessionReportsAndAcks_AreIgnored()
+    {
+        var rig = new Rig();
+        await rig.ReachAsync(LeaderPhase.Queuing);
+
+        await rig.FollowerStateAsync("f1", new StateReport { Phase = LocalPhase.Faulted, Error = "old failure" }, sessionId: "old-session");
+        await rig.Session.ReceiveAsync(new Message
+        {
+            Kind = MessageKind.Ack,
+            SenderCid = "f1",
+            SessionId = "old-session",
+            CommandId = "c",
+            Ack = new AckPayload { Success = false, Detail = "old" },
+        });
+
+        Assert.Equal(LeaderPhase.Queuing, rig.Session.Phase);
+        Assert.Null(rig.Session.Error);
+
+        await rig.Session.ReceiveAsync(new Message
+        {
+            Kind = MessageKind.Ack,
+            SenderCid = "f1",
+            SessionId = rig.Session.SessionId,
+            CommandId = "c2",
+            Ack = new AckPayload { Success = false, Detail = "bad command" },
+        });
+        Assert.Equal(LeaderPhase.Aborted, rig.Session.Phase);
+        Assert.Contains("bad command", rig.Session.Error);
+    }
+
+    [Fact]
+    public async Task Ping_RepliesPongToConnectedFollowerOnly()
+    {
+        var rig = new Rig();
+        await rig.ConnectAllAsync();
+
+        await rig.Session.ReceiveAsync(new Message { Kind = MessageKind.Ping, SenderCid = "f1" });
+        Assert.Contains(
+            rig.Host.SentToFollowers,
+            x => x.ContentId == "f1" && x.Message.Kind == MessageKind.Pong);
+
+        int before = rig.Host.SentToFollowers.Count;
+        await rig.Session.ReceiveAsync(new Message { Kind = MessageKind.Ping, SenderCid = "unknown" });
+        Assert.Equal(before, rig.Host.SentToFollowers.Count);
+    }
+
+    [Fact]
+    public async Task ManualStop_StopsThenCompletesWhenPeersStopped()
+    {
+        var rig = new Rig(targetRuns: 5);
+        await rig.ReachAsync(LeaderPhase.Navigating);
+
+        await rig.Session.StopAsync();
+
+        Assert.Equal(LeaderPhase.Stopping, rig.Session.Phase);
+        Assert.Equal(StopReason.None, rig.Session.StopReason);
+        Assert.Equal(3, rig.CommandCount(CommandType.Stop));
+        Assert.Equal(1, rig.ActionCount(LeaderAction.StopLocal));
+
+        await rig.AllStateAsync(TestData.Stopped());
+        Assert.Equal(LeaderPhase.Completed, rig.Session.Phase);
+        Assert.Equal(0, rig.Session.CompletedRuns);
+    }
+}

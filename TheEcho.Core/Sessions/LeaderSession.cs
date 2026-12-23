@@ -1,0 +1,431 @@
+using TheEcho.Core.Sync;
+
+namespace TheEcho.Core.Sessions;
+
+public enum LeaderAction
+{
+    Prepare,
+    FormParty,
+    QueueRun,
+    StopLocal,
+}
+
+public interface ILeaderHost
+{
+    Task SendToFollowerAsync(string contentId, Message message, CancellationToken cancellationToken = default);
+
+    Task OnLeaderActionAsync(LeaderAction action, SessionConfig? config, CancellationToken cancellationToken = default);
+}
+
+public sealed class LeaderTimeouts
+{
+    public TimeSpan Preflight { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan Party { get; init; } = TimeSpan.FromSeconds(45);
+    public TimeSpan Queue { get; init; } = TimeSpan.FromMinutes(3);
+    public TimeSpan NavigationStart { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan Run { get; init; } = TimeSpan.FromMinutes(40);
+    public TimeSpan LeaveDuty { get; init; } = TimeSpan.FromMinutes(2);
+    public TimeSpan Stop { get; init; } = TimeSpan.FromSeconds(30);
+}
+
+public sealed class LeaderSession
+{
+    private readonly PeerInfo self;
+    private readonly StopConditions stopConditions;
+    private readonly ILeaderHost host;
+    private readonly LeaderTimeouts timeouts;
+    private readonly Func<DateTimeOffset> now;
+    private readonly Func<string> sessionIdFactory;
+    private readonly IReadOnlyDictionary<string, string>? autoDutyOverrides;
+    private readonly Dictionary<string, PeerInfo> followers = new();
+    private readonly Dictionary<string, StateReport> states = new();
+    private DateTimeOffset phaseSince;
+    private int commandSequence;
+
+    public LeaderSession(
+        PeerInfo self,
+        StopConditions stopConditions,
+        ILeaderHost host,
+        LeaderTimeouts? timeouts = null,
+        Func<DateTimeOffset>? now = null,
+        Func<string>? sessionIdFactory = null,
+        IReadOnlyDictionary<string, string>? autoDutyOverrides = null)
+    {
+        if (string.IsNullOrWhiteSpace(self.ContentId))
+            throw new ArgumentException("Self ContentId is required.", nameof(self));
+
+        this.self = self;
+        this.stopConditions = stopConditions ?? throw new ArgumentNullException(nameof(stopConditions));
+        this.host = host ?? throw new ArgumentNullException(nameof(host));
+        this.timeouts = timeouts ?? new LeaderTimeouts();
+        this.now = now ?? (() => DateTimeOffset.UtcNow);
+        this.sessionIdFactory = sessionIdFactory ?? (() => Guid.NewGuid().ToString("N"));
+        this.autoDutyOverrides = autoDutyOverrides;
+        this.states[self.ContentId] = new StateReport { Phase = LocalPhase.Connected };
+    }
+
+    public LeaderPhase Phase { get; private set; } = LeaderPhase.Idle;
+    public string? SessionId { get; private set; }
+    public SessionConfig? Config { get; private set; }
+    public string? Error { get; private set; }
+    public StopReason StopReason { get; private set; } = StopReason.None;
+    public int CompletedRuns => this.stopConditions.CompletedRuns;
+    public IReadOnlyDictionary<string, PeerInfo> Followers => this.followers;
+    public IReadOnlyDictionary<string, StateReport> PeerStates => this.states;
+    public bool IsActive => this.Phase is not (LeaderPhase.Idle or LeaderPhase.Completed or LeaderPhase.Aborted);
+
+    public async Task ReceiveAsync(Message message, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+
+        switch (message.Kind)
+        {
+            case MessageKind.Hello:
+                await this.HandleHelloAsync(message, cancellationToken).ConfigureAwait(false);
+                break;
+            case MessageKind.StateReport:
+                await this.HandleStateReportAsync(message, cancellationToken).ConfigureAwait(false);
+                break;
+            case MessageKind.Ack:
+                await this.HandleAckAsync(message, cancellationToken).ConfigureAwait(false);
+                break;
+            case MessageKind.Ping:
+                if (message.SenderCid is { } cid && this.followers.ContainsKey(cid))
+                {
+                    await this.host.SendToFollowerAsync(cid, new Message
+                    {
+                        Kind = MessageKind.Pong,
+                        SenderCid = this.self.ContentId,
+                        SessionId = this.SessionId,
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+
+                break;
+        }
+    }
+
+    public async Task<SessionConfig> StartAsync(CancellationToken cancellationToken = default)
+    {
+        if (this.Phase != LeaderPhase.Idle)
+            throw new InvalidOperationException($"Cannot start a session from phase {this.Phase}.");
+        if (this.followers.Count != 3)
+            throw new InvalidOperationException($"Three followers are required; {this.followers.Count} connected.");
+        if (!this.states.TryGetValue(this.self.ContentId, out StateReport? selfState) || selfState.Error is not null || selfState.Phase == LocalPhase.Faulted)
+            throw new InvalidOperationException("Leader preflight has not passed.");
+
+        foreach (string cid in this.followers.Keys)
+        {
+            if (!this.states.TryGetValue(cid, out StateReport? state) || state.Phase != LocalPhase.Armed)
+                throw new InvalidOperationException($"Follower {cid} is not armed.");
+        }
+
+        this.SessionId = this.sessionIdFactory();
+        if (string.IsNullOrWhiteSpace(this.SessionId))
+            throw new InvalidOperationException("Session id factory returned an empty id.");
+
+        string[] expectedParty = [this.self.ContentId, .. this.followers.Keys.OrderBy(x => x, StringComparer.Ordinal)];
+        this.Config = new SessionConfig
+        {
+            DutyTerritory = 1044,
+            TargetRuns = this.stopConditions.TargetRuns,
+            LeaderCid = this.self.ContentId,
+            ExpectedPartyCids = expectedParty,
+            AutoDutyOverrides = new Dictionary<string, string>(this.autoDutyOverrides ?? SessionDefaults.AutoDutyOverrides()),
+        };
+
+        this.Error = null;
+        this.StopReason = StopReason.None;
+        this.Phase = LeaderPhase.Preparing;
+        this.phaseSince = this.now();
+        this.stopConditions.Start(this.now());
+
+        string configCommandId = this.NextCommandId("config");
+        foreach (string cid in this.followers.Keys)
+        {
+            await this.host.SendToFollowerAsync(cid, new Message
+            {
+                Kind = MessageKind.SessionConfig,
+                SenderCid = this.self.ContentId,
+                SessionId = this.SessionId,
+                CommandId = configCommandId,
+                Config = CloneConfig(this.Config),
+            }, cancellationToken).ConfigureAwait(false);
+        }
+
+        await this.host.OnLeaderActionAsync(LeaderAction.Prepare, this.Config, cancellationToken).ConfigureAwait(false);
+        return this.Config;
+    }
+
+    public async Task ReportSelfStateAsync(StateReport report, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        this.states[this.self.ContentId] = CloneReport(report);
+        await this.EvaluateAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task TickAsync(CancellationToken cancellationToken = default)
+    {
+        if (!this.IsActive)
+            return;
+
+        TimeSpan? timeout = this.Phase switch
+        {
+            LeaderPhase.Preparing => this.timeouts.Preflight,
+            LeaderPhase.FormingParty => this.timeouts.Party,
+            LeaderPhase.Queuing => this.timeouts.Queue,
+            LeaderPhase.StartingNavigation => this.timeouts.NavigationStart,
+            LeaderPhase.Navigating => this.timeouts.Run,
+            LeaderPhase.LeavingDuty => this.timeouts.LeaveDuty,
+            LeaderPhase.Stopping => this.timeouts.Stop,
+            _ => null,
+        };
+
+        if (timeout is { } limit && this.now() - this.phaseSince >= limit)
+            await this.AbortAsync($"{this.Phase} timed out after {limit}", cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        if (this.Phase is LeaderPhase.Idle or LeaderPhase.Completed or LeaderPhase.Aborted or LeaderPhase.Stopping)
+            return;
+
+        this.Phase = LeaderPhase.Stopping;
+        this.phaseSince = this.now();
+        await this.BroadcastStopAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task OnFollowerDisconnectedAsync(string contentId, CancellationToken cancellationToken = default)
+    {
+        if (!this.followers.Remove(contentId))
+            return;
+
+        this.states.Remove(contentId);
+        if (this.IsActive)
+            await this.AbortAsync($"follower {contentId} disconnected", cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task HandleHelloAsync(Message message, CancellationToken cancellationToken)
+    {
+        PeerInfo? peer = message.Peer;
+        if (peer is null || string.IsNullOrWhiteSpace(peer.ContentId))
+            return;
+
+        string? reject = null;
+        if (peer.ProtocolVersion != ProtocolConstants.Version)
+            reject = $"unsupported protocol version {peer.ProtocolVersion}";
+        else if (peer.ContentId == this.self.ContentId)
+            reject = "content id matches leader";
+        else if (this.Phase != LeaderPhase.Idle)
+            reject = "session active";
+        else if (this.followers.ContainsKey(peer.ContentId))
+            reject = "duplicate content id";
+        else if (this.followers.Count >= 3)
+            reject = "group already has three followers";
+
+        if (reject is not null)
+        {
+            await this.host.SendToFollowerAsync(peer.ContentId, new Message
+            {
+                Kind = MessageKind.Welcome,
+                SenderCid = this.self.ContentId,
+                Peer = this.self,
+                Error = reject,
+            }, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        this.followers[peer.ContentId] = peer;
+        this.states[peer.ContentId] = new StateReport { Phase = LocalPhase.Connected };
+        await this.host.SendToFollowerAsync(peer.ContentId, new Message
+        {
+            Kind = MessageKind.Welcome,
+            SenderCid = this.self.ContentId,
+            Peer = this.self,
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task HandleStateReportAsync(Message message, CancellationToken cancellationToken)
+    {
+        if (message.SenderCid is not { } cid || message.State is null || !this.followers.ContainsKey(cid))
+            return;
+        if (this.SessionId is not null && message.SessionId != this.SessionId)
+            return;
+
+        this.states[cid] = CloneReport(message.State);
+        await this.EvaluateAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task HandleAckAsync(Message message, CancellationToken cancellationToken)
+    {
+        if (this.SessionId is null || message.SessionId != this.SessionId)
+            return;
+        if (message.Ack is { Success: false })
+            await this.AbortAsync($"command {message.CommandId} failed: {message.Ack.Detail ?? "unknown error"}", cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task EvaluateAsync(CancellationToken cancellationToken)
+    {
+        if (!this.IsActive || this.Config is null)
+            return;
+
+        foreach (string cid in this.Config.ExpectedPartyCids)
+        {
+            if (!this.states.TryGetValue(cid, out StateReport? state))
+                return;
+            if (state.Error is not null || state.Phase == LocalPhase.Faulted)
+            {
+                await this.AbortAsync($"peer {cid} faulted: {state.Error ?? "faulted"}", cancellationToken).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        switch (this.Phase)
+        {
+            case LeaderPhase.Preparing when this.AllPeers(s => s.Phase == LocalPhase.Ready):
+                this.Phase = LeaderPhase.FormingParty;
+                this.phaseSince = this.now();
+                await this.SendCommandToFollowersAsync(CommandType.FormParty, 1, cancellationToken).ConfigureAwait(false);
+                await this.host.OnLeaderActionAsync(LeaderAction.FormParty, this.Config, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case LeaderPhase.FormingParty when this.AllPeers(this.PartyMatches):
+                await this.EnterQueuingAsync(cancellationToken).ConfigureAwait(false);
+                break;
+
+            case LeaderPhase.Queuing when this.AllPeers(s => s.Territory == this.Config.DutyTerritory && s.DutyStarted):
+                this.Phase = LeaderPhase.StartingNavigation;
+                this.phaseSince = this.now();
+                await this.SendCommandToFollowersAsync(CommandType.StartNavigation, this.CompletedRuns + 1, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case LeaderPhase.StartingNavigation when this.AllPeers(s => s.AutoDutyNavigating):
+                this.Phase = LeaderPhase.Navigating;
+                this.phaseSince = this.now();
+                break;
+
+            case LeaderPhase.Navigating when this.AllPeers(s => s.DutyCompleted):
+                this.Phase = LeaderPhase.LeavingDuty;
+                this.phaseSince = this.now();
+                break;
+
+            case LeaderPhase.LeavingDuty when this.AllPeers(s => !s.BetweenAreas && s.Territory != this.Config.DutyTerritory && s.AutoDutyStopped):
+                await this.HandleRunFinishedAsync(cancellationToken).ConfigureAwait(false);
+                break;
+
+            case LeaderPhase.Stopping when this.AllPeers(s => s.Phase == LocalPhase.Stopped):
+                this.Phase = LeaderPhase.Completed;
+                this.phaseSince = this.now();
+                break;
+        }
+    }
+
+    private async Task EnterQueuingAsync(CancellationToken cancellationToken)
+    {
+        this.Phase = LeaderPhase.Queuing;
+        this.phaseSince = this.now();
+        foreach (StateReport state in this.states.Values)
+            state.DutyCompleted = false;
+
+        await this.SendCommandToFollowersAsync(CommandType.AcceptQueue, this.CompletedRuns + 1, cancellationToken).ConfigureAwait(false);
+        await this.host.OnLeaderActionAsync(LeaderAction.QueueRun, this.Config, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task HandleRunFinishedAsync(CancellationToken cancellationToken)
+    {
+        this.stopConditions.RecordCompletedRun();
+        StopDecision decision = this.stopConditions.Evaluate(this.now());
+        if (decision.ShouldStop)
+        {
+            this.StopReason = decision.Reason;
+            this.Phase = LeaderPhase.Stopping;
+            this.phaseSince = this.now();
+            await this.BroadcastStopAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await this.EnterQueuingAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task BroadcastStopAsync(CancellationToken cancellationToken)
+    {
+        await this.SendCommandToFollowersAsync(CommandType.Stop, this.CompletedRuns + 1, cancellationToken).ConfigureAwait(false);
+        await this.host.OnLeaderActionAsync(LeaderAction.StopLocal, this.Config, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SendCommandToFollowersAsync(CommandType type, int runNumber, CancellationToken cancellationToken)
+    {
+        string commandId = this.NextCommandId(type.ToString().ToLowerInvariant());
+        foreach (string cid in this.followers.Keys)
+        {
+            await this.host.SendToFollowerAsync(cid, new Message
+            {
+                Kind = MessageKind.Command,
+                SenderCid = this.self.ContentId,
+                SessionId = this.SessionId,
+                CommandId = commandId,
+                Command = new Command { Type = type, RunNumber = runNumber },
+            }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task AbortAsync(string reason, CancellationToken cancellationToken)
+    {
+        if (this.Phase is LeaderPhase.Completed or LeaderPhase.Aborted)
+            return;
+
+        this.Phase = LeaderPhase.Aborted;
+        this.Error = reason;
+        this.phaseSince = this.now();
+        await this.BroadcastStopAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private bool AllPeers(Func<StateReport, bool> predicate)
+    {
+        if (this.Config is null)
+            return false;
+
+        foreach (string cid in this.Config.ExpectedPartyCids)
+        {
+            if (!this.states.TryGetValue(cid, out StateReport? state) || !predicate(state))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool PartyMatches(StateReport state)
+    {
+        if (this.Config is null || state.PartyLeaderCid != this.Config.LeaderCid)
+            return false;
+        if (state.PartyMemberCids.Length != this.Config.ExpectedPartyCids.Length)
+            return false;
+
+        var members = new HashSet<string>(state.PartyMemberCids, StringComparer.Ordinal);
+        return members.SetEquals(this.Config.ExpectedPartyCids);
+    }
+
+    private string NextCommandId(string kind) => $"{kind}-{++this.commandSequence}";
+
+    private static StateReport CloneReport(StateReport report) => new()
+    {
+        Phase = report.Phase,
+        Territory = report.Territory,
+        DutyStarted = report.DutyStarted,
+        DutyCompleted = report.DutyCompleted,
+        AutoDutyNavigating = report.AutoDutyNavigating,
+        AutoDutyStopped = report.AutoDutyStopped,
+        BetweenAreas = report.BetweenAreas,
+        PartyMemberCids = [.. report.PartyMemberCids],
+        PartyLeaderCid = report.PartyLeaderCid,
+        Error = report.Error,
+    };
+
+    private static SessionConfig CloneConfig(SessionConfig config) => new()
+    {
+        DutyTerritory = config.DutyTerritory,
+        TargetRuns = config.TargetRuns,
+        LeaderCid = config.LeaderCid,
+        ExpectedPartyCids = [.. config.ExpectedPartyCids],
+        AutoDutyOverrides = new Dictionary<string, string>(config.AutoDutyOverrides),
+    };
+}

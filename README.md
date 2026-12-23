@@ -20,6 +20,7 @@ host does not need `dotnet` installed.
 ```sh
 ./scripts/dotnet.sh                      # dotnet build TheEcho/TheEcho.csproj
 ./scripts/dotnet.sh build TheEcho/TheEcho.csproj -c Release
+./scripts/dotnet.sh test TheEcho.Tests/TheEcho.Tests.csproj
 ```
 
 The wrapper builds the `theecho-build` image from `Dockerfile` (Dalamud
@@ -28,6 +29,9 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
 
 ## Current state
 
-Phase 1 skeleton only: plugin entry point, `/theecho` window toggle, build
-container and pinned dependency baseline. Orchestration is not implemented
-yet; see the plan.
+- Phase 1: plugin skeleton and build container (done).
+- Phase 2: pure protocol/session core in `TheEcho.Core` + tests in
+  `TheEcho.Tests` (done): frame codec, stop conditions, leader/follower
+  session state machines, in-memory transport happy-path test.
+- Orchestration/game wiring (`TheEcho` plugin) is next (Phase 3+); see the
+  plan.
