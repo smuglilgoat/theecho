@@ -355,6 +355,8 @@ public sealed class EchoRuntime : IDisposable
             this.armRequested = true;
             if (this.followerSession.Phase is LocalPhase.Connected or LocalPhase.Stopped)
             {
+                this.followerStopCompleted = false;
+                this.ResetLeavingTracking();
                 await this.followerSession.ArmAsync().ConfigureAwait(false);
                 this.log.Information("Echo follower armed.");
             }
