@@ -384,6 +384,14 @@ Phase 0 decisions are settled:
   status/peers right), 4-client dependency matrix from preflight checks and
   gear percentages propagated on state reports, failure/detail lines, and a
   searchable repair NPC combo. 83 tests pass.
+- v2 features (2.0.0): per-character settings JSON under
+  `characters/<contentId>.json` (notification toggle, repair settings,
+  selected duty/path, target runs, stop conditions); duty selector from
+  AutoDuty path files plus optional time-limit/item-count stop conditions;
+  reconnect grace for dropped followers (leader keeps slot, follower keeps
+  local session, manual Retry/Resume preserves completed runs); cross-world
+  invite path enabled; Repair all now button and per-peer gear %. Automated
+  gate: 91 tests pass.
 
 ## Open questions blocking polish (not skeleton)
 

@@ -29,6 +29,7 @@ public sealed class LocalObservation
     public bool AutoDutyPathExists { get; init; }
 
     public bool? DutyUnlocked { get; init; }
+    public short DutyRequiredLevel { get; init; }
     public string? DutyUnlockError { get; init; }
 
     public bool WrathAvailable { get; init; }
@@ -53,7 +54,7 @@ public sealed class LocalObservation
                            this.PlayerLoaded &&
                            !this.BoundByDuty &&
                            !this.BetweenAreas &&
-                           this.Territory != 1044;
+                           this.Territory != 0;
 
     public StateReport ToStateReport(
         LocalPhase phase,

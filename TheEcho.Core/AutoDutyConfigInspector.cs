@@ -76,19 +76,57 @@ public static class AutoDutyConfigInspector
         }
     }
 
-    public static IReadOnlyList<string> ListPraetoriumPathFiles(string pathsDirectory)
-    {
-        string[] fallback = [SessionDefaults.PreferredPraetoriumPathFile];
-        if (!Directory.Exists(pathsDirectory))
-            return fallback;
+    public static IReadOnlyList<string> ListPraetoriumPathFiles(string pathsDirectory) =>
+        ListDutyPathFiles(pathsDirectory, SessionDefaults.DefaultDutyTerritory);
 
-        List<string> files = Directory.EnumerateFiles(pathsDirectory, "(1044)*.json")
-            .Select(path => Path.GetFileName(path)!)
-            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (!files.Contains(SessionDefaults.PreferredPraetoriumPathFile, StringComparer.OrdinalIgnoreCase))
+    public static IReadOnlyList<string> ListDutyPathFiles(string pathsDirectory, uint territoryType)
+    {
+        List<string> files = [];
+        if (Directory.Exists(pathsDirectory))
+        {
+            files = Directory.EnumerateFiles(pathsDirectory, $"({territoryType})*.json")
+                .Select(path => Path.GetFileName(path)!)
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        if (territoryType == SessionDefaults.DefaultDutyTerritory &&
+            !files.Contains(SessionDefaults.PreferredPraetoriumPathFile, StringComparer.OrdinalIgnoreCase))
+        {
             files.Insert(0, SessionDefaults.PreferredPraetoriumPathFile);
+        }
+
         return files;
+    }
+
+    public static IReadOnlyList<uint> ListDutyTerritories(string pathsDirectory)
+    {
+        if (!Directory.Exists(pathsDirectory))
+            return [SessionDefaults.DefaultDutyTerritory];
+
+        var territories = new SortedSet<uint> { SessionDefaults.DefaultDutyTerritory };
+        foreach (string path in Directory.EnumerateFiles(pathsDirectory, "(*.json"))
+        {
+            if (TryParsePathTerritory(Path.GetFileName(path), out uint territory) && territory != 0)
+                territories.Add(territory);
+        }
+
+        return [.. territories];
+    }
+
+    public static bool TryParsePathTerritory(string? pathFileName, out uint territoryType)
+    {
+        territoryType = 0;
+        if (string.IsNullOrWhiteSpace(pathFileName) || !pathFileName.StartsWith('('))
+            return false;
+        int close = pathFileName.IndexOf(')');
+        if (close <= 1)
+            return false;
+        return uint.TryParse(
+            pathFileName.AsSpan(1, close - 1),
+            System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out territoryType);
     }
 
     public static AutoDutyConfigState InspectFile(string path)

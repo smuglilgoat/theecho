@@ -37,7 +37,6 @@ public sealed record LeaderPeerView(
 /// </summary>
 public sealed class EchoRuntime : IDisposable
 {
-    private const uint TargetTerritory = GameStateReader.PraetoriumTerritory;
     private const int TargetLoopsPerQueue = 1;
 
     private readonly IDalamudPluginInterface pluginInterface;
@@ -75,8 +74,12 @@ public sealed class EchoRuntime : IDisposable
     private DateTime lastAddonUtc = DateTime.MinValue;
     private int followerRunNumber;
     private string selectedPathFileName = SessionDefaults.PreferredPraetoriumPathFile;
+    private uint selectedDutyTerritory = SessionDefaults.DefaultDutyTerritory;
     private RepairSettings repairSettings = new() { Enabled = true, TriggerPercent = 50 };
     private bool runNotificationsEnabled = true;
+    private int timeLimitMinutes;
+    private uint stopItemId;
+    private int stopItemCount;
     private RepairRunState repairRunState;
     private string? repairError;
     private int lastSessionCompletedRuns;
@@ -132,7 +135,11 @@ public sealed class EchoRuntime : IDisposable
     public LocalPhase? FollowerPhase => this.followerSession?.Phase;
     public string? SessionId => this.leaderSession?.SessionId ?? this.followerSession?.SessionId;
     public string SelectedPathFileName => this.selectedPathFileName;
+    public uint SelectedDutyTerritory => this.selectedDutyTerritory;
     public bool RunNotificationsEnabled => this.runNotificationsEnabled;
+    public int TimeLimitMinutes => this.timeLimitMinutes;
+    public uint StopItemId => this.stopItemId;
+    public int StopItemCount => this.stopItemCount;
     public RepairSettings CurrentRepairSettings => new()
     {
         Enabled = this.repairSettings.Enabled,
@@ -152,16 +159,23 @@ public sealed class EchoRuntime : IDisposable
         SessionConfig? config = this.role == EchoRole.Leader
             ? this.leaderSession?.Config
             : this.followerSession?.Config;
+        uint territory = config?.DutyTerritory ?? this.selectedDutyTerritory;
         string? path = this.role == EchoRole.Leader
             ? this.leaderSession?.Config?.PathFileName ?? this.selectedPathFileName
             : this.followerSession?.Config?.PathFileName ?? this.selectedPathFileName;
-        PreflightReport report = this.stateReader.CapturePreflight(config, path);
+        PreflightReport report = this.stateReader.CapturePreflight(config, path, territory);
         this.LastPreflight = report;
         return report;
     }
 
     public IReadOnlyList<string> GetAvailablePraetoriumPaths() =>
         this.stateReader.GetAvailablePraetoriumPathFiles();
+
+    public IReadOnlyList<string> GetAvailablePathFiles() =>
+        this.stateReader.GetAvailablePathFiles(this.selectedDutyTerritory);
+
+    public IReadOnlyList<DutyOption> GetAvailableDuties() =>
+        this.stateReader.GetAvailableDuties();
 
     public IReadOnlyList<RepairNpcOption> GetAvailableRepairNpcs() =>
         this.repairController.GetRepairNpcs();
@@ -170,6 +184,7 @@ public sealed class EchoRuntime : IDisposable
     {
         this.ThrowIfDisposed();
         this.runNotificationsEnabled = enabled;
+        this.SaveCharacterSettings();
     }
 
     public Task SetRepairSettingsAsync(RepairSettings settings)
@@ -196,7 +211,120 @@ public sealed class EchoRuntime : IDisposable
         };
         if (this.role == EchoRole.Leader && this.leaderSession is { } idleSession && idleSession.Phase == LeaderPhase.Idle)
             idleSession.SetRepairBeforeStart(this.repairSettings);
+        this.SaveCharacterSettings();
         return Task.CompletedTask;
+    }
+
+    public Task SetDutyTerritoryAsync(uint territory)
+    {
+        this.ThrowIfDisposed();
+        if (territory == 0)
+            throw new ArgumentOutOfRangeException(nameof(territory), "Duty territory must be non-zero.");
+        if (this.role == EchoRole.Leader &&
+            this.leaderSession is { } session &&
+            session.Phase != LeaderPhase.Idle)
+        {
+            throw new InvalidOperationException("Cannot change duty while a session is active.");
+        }
+
+        IReadOnlyList<string> paths = this.stateReader.GetAvailablePathFiles(territory);
+        if (paths.Count == 0 && territory != SessionDefaults.DefaultDutyTerritory)
+            throw new ArgumentException($"No AutoDuty paths found for territory {territory}.", nameof(territory));
+
+        this.selectedDutyTerritory = territory;
+        string defaultPath = this.stateReader.GetDefaultPathFile(territory);
+        this.selectedPathFileName = defaultPath;
+        if (this.role == EchoRole.Leader && this.leaderSession is { } idleSession && idleSession.Phase == LeaderPhase.Idle)
+        {
+            idleSession.SetDutyTerritoryBeforeStart(territory);
+            idleSession.SetPathFileNameBeforeStart(defaultPath, this.ReadPathFileBase64(defaultPath));
+        }
+
+        this.SaveCharacterSettings();
+        return Task.CompletedTask;
+    }
+
+    public Task SetStopOptionsAsync(int timeLimitMinutes, uint itemId, int itemCount)
+    {
+        this.ThrowIfDisposed();
+        if (timeLimitMinutes < 0)
+            throw new ArgumentOutOfRangeException(nameof(timeLimitMinutes), "Time limit must be 0 or more.");
+        if (itemCount < 0)
+            throw new ArgumentOutOfRangeException(nameof(itemCount), "Item stop count must be 0 or more.");
+        if (this.role == EchoRole.Leader &&
+            this.leaderSession is { } session &&
+            session.Phase != LeaderPhase.Idle)
+        {
+            throw new InvalidOperationException("Cannot change stop conditions while a session is active.");
+        }
+
+        this.timeLimitMinutes = timeLimitMinutes;
+        this.stopItemId = itemId;
+        this.stopItemCount = itemCount;
+        if (this.role == EchoRole.Leader && this.leaderSession is { } idleSession && idleSession.Phase == LeaderPhase.Idle)
+            this.ApplyStopOptionsToSession(idleSession);
+        this.SaveCharacterSettings();
+        return Task.CompletedTask;
+    }
+
+    public void RepairAllNow()
+    {
+        this.ThrowIfDisposed();
+        if (this.role != EchoRole.Leader)
+            throw new InvalidOperationException("Repair all is only available on the leader.");
+        if (this.leaderTransport is null)
+            throw new InvalidOperationException("Leader transport is not started.");
+
+        RepairSettings settings = this.CurrentRepairSettings;
+        this.BeginLocalRepair(settings);
+        int sent = 0;
+        foreach (string cid in this.leaderTransport.ConnectedContentIds)
+        {
+            if (this.leaderTransport.TrySend(cid, new Message
+                {
+                    Kind = MessageKind.RepairNow,
+                    SenderCid = this.selfPeer?.ContentId,
+                    Repair = settings,
+                }))
+            {
+                sent++;
+            }
+        }
+
+        this.log.Information($"Manual repair check triggered locally and sent to {sent} follower(s).");
+    }
+
+    public async Task RetryResumeAsync()
+    {
+        this.ThrowIfDisposed();
+        if (this.role != EchoRole.Leader || this.leaderSession is null)
+            throw new InvalidOperationException("Leader session is not initialized.");
+        if (this.leaderSession.Phase != LeaderPhase.Idle)
+            throw new InvalidOperationException($"Cannot retry from phase {this.leaderSession.Phase}.");
+        if (this.lastSessionPhase != LeaderPhase.Aborted)
+            throw new InvalidOperationException("No aborted session to retry.");
+        if (this.lastSessionCompletedRuns >= this.targetRuns)
+            throw new InvalidOperationException("Target runs already reached.");
+
+        this.leaderSession.SetCompletedRunsBeforeStart(this.lastSessionCompletedRuns);
+        await this.StartAsync().ConfigureAwait(false);
+    }
+
+    private TimeSpan? CurrentMaxDuration =>
+        this.timeLimitMinutes > 0 ? TimeSpan.FromMinutes(this.timeLimitMinutes) : null;
+
+    private uint? EffectiveStopItemId =>
+        this.stopItemId != 0 && this.stopItemCount >= 1 ? this.stopItemId : null;
+
+    private int? EffectiveStopItemCount =>
+        this.EffectiveStopItemId is null ? null : this.stopItemCount;
+
+    private void ApplyStopOptionsToSession(LeaderSession session)
+    {
+        session.SetStopOptionsBeforeStart(
+            this.CurrentMaxDuration,
+            this.EffectiveStopItemId,
+            this.EffectiveStopItemCount);
     }
 
     public Task SetPathFileNameAsync(string pathFileName)
@@ -212,7 +340,7 @@ public sealed class EchoRuntime : IDisposable
             throw new InvalidOperationException("Cannot change AutoDuty path while a session is active.");
         }
 
-        IReadOnlyList<string> available = this.stateReader.GetAvailablePraetoriumPathFiles();
+        IReadOnlyList<string> available = this.stateReader.GetAvailablePathFiles(this.selectedDutyTerritory);
         string? match = available.FirstOrDefault(
             name => string.Equals(name, pathFileName, StringComparison.OrdinalIgnoreCase));
         if (match is null)
@@ -221,6 +349,7 @@ public sealed class EchoRuntime : IDisposable
         this.selectedPathFileName = match;
         if (this.role == EchoRole.Leader && this.leaderSession is { } idleSession && idleSession.Phase == LeaderPhase.Idle)
             idleSession.SetPathFileNameBeforeStart(match, this.ReadPathFileBase64(match));
+        this.SaveCharacterSettings();
         return Task.CompletedTask;
     }
 
@@ -244,10 +373,15 @@ public sealed class EchoRuntime : IDisposable
     {
         if (this.followerSession is null)
             throw new InvalidOperationException("Follower session is not initialized.");
-        PreflightReport preflight = this.stateReader.CapturePreflight();
+        PreflightReport preflight = this.stateReader.CapturePreflight(
+            null,
+            this.selectedPathFileName,
+            this.selectedDutyTerritory);
         this.LastPreflight = preflight;
-        LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
-        StateReport report = observation.ToStateReport(LocalPhase.Armed, null, preflight.Checks);
+        LocalObservation observation = this.stateReader.Observe(
+            includePreflightProbes: false,
+            this.selectedDutyTerritory);
+        StateReport report = this.BuildStateReport(observation, LocalPhase.Armed, null);
         await this.followerSession.ArmAsync(report).ConfigureAwait(false);
     }
 
@@ -327,7 +461,11 @@ public sealed class EchoRuntime : IDisposable
         this.selfPeer = peer;
         this.role = newRole;
         this.LastError = null;
-        this.LastPreflight = this.stateReader.CapturePreflight();
+        this.LoadCharacterSettings(peer);
+        this.LastPreflight = this.stateReader.CapturePreflight(
+            null,
+            this.selectedPathFileName,
+            this.selectedDutyTerritory);
 
         try
         {
@@ -386,6 +524,7 @@ public sealed class EchoRuntime : IDisposable
         }
 
         this.targetRuns = runs;
+        this.SaveCharacterSettings();
         return Task.CompletedTask;
     }
 
@@ -411,8 +550,10 @@ public sealed class EchoRuntime : IDisposable
                 throw new InvalidOperationException($"Leader session is in phase {session.Phase}.");
 
             session.SetTargetRunsBeforeStart(this.targetRuns);
+            session.SetDutyTerritoryBeforeStart(this.selectedDutyTerritory);
             session.SetPathFileNameBeforeStart(this.selectedPathFileName, this.ReadPathFileBase64(this.selectedPathFileName));
             session.SetRepairBeforeStart(this.repairSettings);
+            this.ApplyStopOptionsToSession(session);
             await session.StartAsync().ConfigureAwait(false);
             this.log.Information($"Echo leader session {session.SessionId} started for {this.targetRuns} run(s).");
             return;
@@ -462,7 +603,7 @@ public sealed class EchoRuntime : IDisposable
             {
                 LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
                 await follower.ReportStateAsync(
-                    observation.ToStateReport(LocalPhase.Faulted, "follower stopped locally")).ConfigureAwait(false);
+                    this.BuildStateReport(observation, LocalPhase.Faulted, "follower stopped locally")).ConfigureAwait(false);
             }
 
             this.LocalStopCleanup(stopAutoDuty: true);
@@ -577,7 +718,9 @@ public sealed class EchoRuntime : IDisposable
             throw new InvalidOperationException("Leader character is not loaded.");
 
         this.leaderSession = new LeaderSession(this.selfPeer, new StopConditions(this.targetRuns), this.leaderHost);
+        this.leaderSession.SetDutyTerritoryBeforeStart(this.selectedDutyTerritory);
         this.leaderSession.SetPathFileNameBeforeStart(this.selectedPathFileName, this.ReadPathFileBase64(this.selectedPathFileName));
+        this.ApplyStopOptionsToSession(this.leaderSession);
         this.leaderSession.SetRepairBeforeStart(this.repairSettings);
         this.leaderSession.RunCompleted += this.OnLeaderRunCompleted;
         this.ResetLocalRepair();
@@ -642,6 +785,13 @@ public sealed class EchoRuntime : IDisposable
         if (this.role != EchoRole.Follower || this.followerSession is null)
             return;
 
+        if (message.Kind == MessageKind.RepairNow)
+        {
+            if (message.Repair is not null)
+                this.BeginLocalRepair(message.Repair);
+            return;
+        }
+
         if (message.Kind == MessageKind.Welcome)
         {
             if (!string.IsNullOrEmpty(message.Error))
@@ -667,32 +817,19 @@ public sealed class EchoRuntime : IDisposable
             return;
 
         if (connected)
-            return;
-
-        bool hadSession = this.followerSession is { } current &&
-                          (current.SessionId is not null ||
-                           current.Phase is not (LocalPhase.Disconnected or LocalPhase.Connected));
-        if (hadSession)
-            this.LocalStopCleanup(stopAutoDuty: true);
-
-        if (this.followerSession is { } old &&
-            old.Phase is not (LocalPhase.Disconnected or LocalPhase.Connected) &&
-            this.selfPeer is not null)
         {
-            this.followerSession = new FollowerSession(this.selfPeer, this.followerHost);
+            this.log.Information("Follower transport reconnected.");
+            return;
         }
 
-        this.armRequested = false;
-        this.acceptInvitesActive = false;
-        this.followerStopCompleted = false;
-        this.nextLeavePartyUtc = DateTime.MinValue;
-        this.nextInviteUtc.Clear();
+        this.log.Warning("Follower transport disconnected; preserving local session for reconnect.");
     }
 
     private void PollAndPublish()
     {
         try
         {
+            this.PollLocalRepair();
             if (this.role == EchoRole.Leader)
                 this.PollLeader();
             else if (this.role == EchoRole.Follower)
@@ -711,6 +848,90 @@ public sealed class EchoRuntime : IDisposable
         this.leaderForceCleanupAfterUtc = DateTime.MinValue;
         this.followerLeavingSinceUtc = DateTime.MinValue;
         this.followerForceCleanupAfterUtc = DateTime.MinValue;
+    }
+
+    private string GetSettingsDirectory()
+    {
+        try
+        {
+            return Path.Combine(this.pluginInterface.GetPluginConfigDirectory(), "characters");
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private void LoadCharacterSettings(PeerInfo peer)
+    {
+        CharacterSettings? loaded = CharacterSettingsStore.Load(this.GetSettingsDirectory(), peer.ContentId);
+        if (loaded is null)
+            return;
+
+        this.runNotificationsEnabled = loaded.RunNotificationsEnabled;
+        if (loaded.Repair is not null)
+        {
+            this.repairSettings = new RepairSettings
+            {
+                Enabled = loaded.Repair.Enabled,
+                TriggerPercent = Math.Clamp(loaded.Repair.TriggerPercent, 0, 99),
+                RepairSelf = loaded.Repair.RepairSelf,
+                RepairNpcDataId = loaded.Repair.RepairNpcDataId,
+                RepairNpcName = loaded.Repair.RepairNpcName ?? string.Empty,
+            };
+        }
+
+        if (loaded.DutyTerritory != 0)
+        {
+            IReadOnlyList<string> loadedDutyPaths = this.stateReader.GetAvailablePathFiles(loaded.DutyTerritory);
+            if (loadedDutyPaths.Count > 0 || loaded.DutyTerritory == SessionDefaults.DefaultDutyTerritory)
+                this.selectedDutyTerritory = loaded.DutyTerritory;
+        }
+
+        if (!string.IsNullOrWhiteSpace(loaded.SelectedPathFileName))
+            this.selectedPathFileName = loaded.SelectedPathFileName;
+        IReadOnlyList<string> paths = this.stateReader.GetAvailablePathFiles(this.selectedDutyTerritory);
+        if (paths.Count > 0 && !paths.Contains(this.selectedPathFileName, StringComparer.OrdinalIgnoreCase))
+            this.selectedPathFileName = this.stateReader.GetDefaultPathFile(this.selectedDutyTerritory);
+        if (loaded.TargetRuns >= 1)
+            this.targetRuns = loaded.TargetRuns;
+        this.timeLimitMinutes = Math.Max(0, loaded.TimeLimitMinutes);
+        this.stopItemId = loaded.StopItemId;
+        this.stopItemCount = Math.Max(0, loaded.StopItemCount);
+    }
+
+    private void SaveCharacterSettings()
+    {
+        if (this.selfPeer is null || string.IsNullOrEmpty(this.selfPeer.ContentId))
+            return;
+        string directory = this.GetSettingsDirectory();
+        if (string.IsNullOrEmpty(directory))
+            return;
+        var settings = new CharacterSettings
+        {
+            RunNotificationsEnabled = this.runNotificationsEnabled,
+            Repair = this.CurrentRepairSettings,
+            SelectedPathFileName = this.selectedPathFileName,
+            DutyTerritory = this.selectedDutyTerritory,
+            TargetRuns = this.targetRuns,
+            TimeLimitMinutes = this.timeLimitMinutes,
+            StopItemId = this.stopItemId,
+            StopItemCount = this.stopItemCount,
+        };
+        if (!CharacterSettingsStore.Save(directory, this.selfPeer.ContentId, settings, out string? error))
+            this.log.Debug($"Saving Echo character settings failed: {error}");
+    }
+
+    private int? GetActiveStopItemCount() =>
+        this.activeSessionConfig?.StopItemId is { } id && id != 0
+            ? this.stateReader.GetItemCount(id)
+            : null;
+
+    private StateReport BuildStateReport(LocalObservation observation, LocalPhase phase, string? error)
+    {
+        StateReport report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
+        report.StopItemCount = this.GetActiveStopItemCount();
+        return report;
     }
 
     private void ResetLocalRepair()
@@ -811,7 +1032,7 @@ public sealed class EchoRuntime : IDisposable
         if (!push.Ok || !push.Value)
             return $"AutoDuty override push failed: {push.Error ?? "provider returned false"}";
 
-        if (!this.pathSelector.Apply(TargetTerritory, this.activeSessionConfig.PathFileName, out string? pathError))
+        if (!this.pathSelector.Apply(this.activeSessionConfig.DutyTerritory, this.activeSessionConfig.PathFileName, out string? pathError))
             return pathError ?? "AutoDuty path selection override failed";
 
         this.overridesApplied = true;
@@ -866,10 +1087,16 @@ public sealed class EchoRuntime : IDisposable
         }
 
         if (session.Phase == LeaderPhase.Idle)
+        {
+            this.LastObservation = this.stateReader.Observe(
+                includePreflightProbes: false,
+                this.selectedDutyTerritory);
             return;
+        }
 
-        this.PollLocalRepair();
-        LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+        LocalObservation observation = this.stateReader.Observe(
+            includePreflightProbes: false,
+            session.Config?.DutyTerritory ?? this.selectedDutyTerritory);
         this.LastObservation = observation;
         string? error = this.leaderPrepareError ?? this.leaderRunError;
         LocalPhase phase = error is not null
@@ -893,7 +1120,7 @@ public sealed class EchoRuntime : IDisposable
             }
         }
 
-        StateReport report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
+        StateReport report = this.BuildStateReport(observation, phase, error);
         ExecuteSync(() => session.ReportSelfStateAsync(report), "leader self state");
 
         if (session.Phase == LeaderPhase.LeavingDuty)
@@ -902,7 +1129,8 @@ public sealed class EchoRuntime : IDisposable
             if (this.leaderLeavingSinceUtc == DateTime.MinValue)
                 this.leaderLeavingSinceUtc = now;
 
-            bool stillStuck = observation.Territory == TargetTerritory || !observation.AutoDutyStopped;
+            uint targetTerritory = this.activeSessionConfig?.DutyTerritory ?? this.selectedDutyTerritory;
+            bool stillStuck = observation.Territory == targetTerritory || !observation.AutoDutyStopped;
             if (stillStuck &&
                 now - this.leaderLeavingSinceUtc >= TimeSpan.FromSeconds(2) &&
                 now >= this.leaderForceCleanupAfterUtc)
@@ -911,7 +1139,7 @@ public sealed class EchoRuntime : IDisposable
                 this.leaderForceCleanupAfterUtc = now.AddSeconds(2);
                 observation = this.stateReader.Observe(includePreflightProbes: false);
                 this.LastObservation = observation;
-                report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
+                report = this.BuildStateReport(observation, phase, error);
                 ExecuteSync(() => session.ReportSelfStateAsync(report), "leader post-cleanup state");
             }
         }
@@ -932,12 +1160,13 @@ public sealed class EchoRuntime : IDisposable
             (session.SessionId is null && session.Phase != LocalPhase.Armed))
             return;
 
-        this.PollLocalRepair();
-        LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+        LocalObservation observation = this.stateReader.Observe(
+            includePreflightProbes: false,
+            session.Config?.DutyTerritory ?? this.selectedDutyTerritory);
         this.LastObservation = observation;
         LocalPhase phase = this.ComputeFollowerPhase(session, observation);
         string? error = phase == LocalPhase.Faulted ? (this.repairError ?? session.LatestReport?.Error) : null;
-        StateReport report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
+        StateReport report = this.BuildStateReport(observation, phase, error);
         ExecuteSync(() => session.ReportStateAsync(report), "follower state report");
 
         if (phase == LocalPhase.Leaving)
@@ -946,7 +1175,8 @@ public sealed class EchoRuntime : IDisposable
             if (this.followerLeavingSinceUtc == DateTime.MinValue)
                 this.followerLeavingSinceUtc = now;
 
-            bool stillStuck = observation.Territory == TargetTerritory || !observation.AutoDutyStopped;
+            uint targetTerritory = this.activeSessionConfig?.DutyTerritory ?? this.selectedDutyTerritory;
+            bool stillStuck = observation.Territory == targetTerritory || !observation.AutoDutyStopped;
             if (stillStuck &&
                 now - this.followerLeavingSinceUtc >= TimeSpan.FromSeconds(2) &&
                 now >= this.followerForceCleanupAfterUtc)
@@ -956,7 +1186,7 @@ public sealed class EchoRuntime : IDisposable
                 observation = this.stateReader.Observe(includePreflightProbes: false);
                 this.LastObservation = observation;
                 phase = this.ComputeFollowerPhase(session, observation);
-                report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
+                report = this.BuildStateReport(observation, phase, error);
                 ExecuteSync(() => session.ReportStateAsync(report), "follower post-cleanup state");
             }
         }
@@ -1138,11 +1368,12 @@ public sealed class EchoRuntime : IDisposable
             return;
         }
 
-        IpcCallResult run = this.autoDuty.Run(TargetTerritory, TargetLoopsPerQueue, bareMode: true);
+        uint territory = this.activeSessionConfig?.DutyTerritory ?? this.selectedDutyTerritory;
+        IpcCallResult run = this.autoDuty.Run(territory, TargetLoopsPerQueue, bareMode: true);
         if (!run.Ok)
             this.leaderRunError = run.Error ?? "AutoDuty.Run failed";
         else
-            this.log.Information("Leader queued Praetorium (AutoDuty.Run 1044, 1, bareMode=true).");
+            this.log.Information($"Leader queued duty {territory} (AutoDuty.Run {territory}, 1, bareMode=true).");
     }
 
     private async Task HandleFollowerActionAsync(FollowerAction action, SessionConfig? config, Command? command)
@@ -1247,7 +1478,8 @@ public sealed class EchoRuntime : IDisposable
             return;
         }
 
-        IpcCallResult run = this.autoDuty.Run(TargetTerritory, TargetLoopsPerQueue, bareMode: true);
+        uint territory = this.activeSessionConfig?.DutyTerritory ?? this.selectedDutyTerritory;
+        IpcCallResult run = this.autoDuty.Run(territory, TargetLoopsPerQueue, bareMode: true);
         if (!run.Ok)
         {
             this.FailFollowerNavigation(run.Error ?? "AutoDuty.Run failed");
@@ -1264,7 +1496,7 @@ public sealed class EchoRuntime : IDisposable
         {
             LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
             ExecuteSync(
-                () => session.ReportStateAsync(observation.ToStateReport(LocalPhase.Faulted, error)),
+                () => session.ReportStateAsync(this.BuildStateReport(observation, LocalPhase.Faulted, error)),
                 "follower start navigation failure");
         }
     }
@@ -1289,8 +1521,9 @@ public sealed class EchoRuntime : IDisposable
             this.overridesApplied = false;
         }
 
+        uint targetTerritory = this.activeSessionConfig?.DutyTerritory ?? this.selectedDutyTerritory;
         bool inDuty = Svc.Condition[ConditionFlag.BoundByDuty] ||
-                      Svc.ClientState.TerritoryType == TargetTerritory;
+                      Svc.ClientState.TerritoryType == targetTerritory;
         if (inDuty)
             this.addons.RequestLeaveDutyFallback();
     }

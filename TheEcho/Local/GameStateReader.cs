@@ -5,6 +5,7 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
 using ECommons.DalamudServices;
+using FFXIVClientStructs.FFXIV.Client.Game;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using TheEcho.Core.Sync;
@@ -66,7 +67,9 @@ public sealed class GameStateReader
         };
     }
 
-    public LocalObservation Observe(bool includePreflightProbes = false)
+    public LocalObservation Observe(
+        bool includePreflightProbes = false,
+        uint dutyTerritory = SessionDefaults.DefaultDutyTerritory)
     {
         bool loggedIn = Svc.ClientState.IsLoggedIn;
         bool playerLoaded = Svc.PlayerState.IsLoaded;
@@ -100,6 +103,7 @@ public sealed class GameStateReader
         if (autoDutyAvailable)
         {
             autoDutyError = this.CollectAutoDutyState(
+                dutyTerritory,
                 ref autoDutyStopped,
                 ref autoDutyNavigating,
                 ref autoDutyLooping,
@@ -107,6 +111,7 @@ public sealed class GameStateReader
         }
 
         bool? dutyUnlocked = null;
+        short dutyRequiredLevel = dutyTerritory == PraetoriumTerritory ? PraetoriumLevel : (short)0;
         string? dutyUnlockError = null;
         bool wrathAvailable = false;
         bool wrathIpcReady = false;
@@ -123,7 +128,7 @@ public sealed class GameStateReader
 
         if (includePreflightProbes)
         {
-            (dutyUnlocked, dutyUnlockError) = this.ReadDutyUnlocked();
+            (dutyUnlocked, dutyRequiredLevel, dutyUnlockError) = this.ReadDutyUnlocked(dutyTerritory);
             (wrathAvailable, wrathIpcReady, wrathJobReady, wrathError) = this.ReadWrath();
             (bossModAvailable, bossModProvider, bossModError) = this.ReadBossMod();
             (vnavmeshAvailable, vnavmeshReadyValue, vnavmeshError) = this.ReadVnavmesh();
@@ -155,6 +160,7 @@ public sealed class GameStateReader
             AutoDutyLooping = autoDutyLooping,
             AutoDutyPathExists = autoDutyPathExists,
             DutyUnlocked = dutyUnlocked,
+            DutyRequiredLevel = dutyRequiredLevel,
             DutyUnlockError = dutyUnlockError,
             WrathAvailable = wrathAvailable,
             WrathIpcReady = wrathIpcReady,
@@ -173,10 +179,16 @@ public sealed class GameStateReader
         };
     }
 
-    public PreflightReport CapturePreflight(SessionConfig? config = null, string? pathFileName = null)
+    public PreflightReport CapturePreflight(
+        SessionConfig? config = null,
+        string? pathFileName = null,
+        uint? dutyTerritory = null)
     {
-        LocalObservation o = this.Observe(includePreflightProbes: true);
-        string effectivePathFile = pathFileName ?? config?.PathFileName ?? SessionDefaults.PreferredPraetoriumPathFile;
+        uint effectiveTerritory = dutyTerritory ?? config?.DutyTerritory ?? SessionDefaults.DefaultDutyTerritory;
+        LocalObservation o = this.Observe(includePreflightProbes: true, effectiveTerritory);
+        string effectivePathFile = pathFileName ??
+                                   config?.PathFileName ??
+                                   this.GetDefaultPathFile(effectiveTerritory);
         var report = new PreflightReport();
 
         report.Add(
@@ -189,10 +201,15 @@ public sealed class GameStateReader
             "In world and not in a duty",
             o.InWorld,
             $"territory {o.Territory}" + (o.BetweenAreas ? ", between areas" : string.Empty));
-        report.Add("level", "Level 50 or higher", o.PlayerLoaded && o.Level >= PraetoriumLevel, $"level {o.Level}");
+        short requiredLevel = o.DutyRequiredLevel > 0 ? o.DutyRequiredLevel : (short)1;
+        report.Add(
+            "level",
+            $"Level {requiredLevel} or higher",
+            o.PlayerLoaded && o.Level >= requiredLevel,
+            $"level {o.Level}");
         report.Add(
             "unlock",
-            "The Praetorium unlocked",
+            $"Duty unlocked (territory {effectiveTerritory})",
             o.DutyUnlocked == true,
             o.DutyUnlockError ?? (o.DutyUnlocked == true ? null : "instance content not unlocked"));
 
@@ -208,9 +225,9 @@ public sealed class GameStateReader
             o.AutoDutyAvailable ? (o.AutoDutyStopped ? null : "AutoDuty is still running") : o.AutoDutyError);
         report.Add(
             "autoduty-path",
-            "AutoDuty Praetorium path present",
+            $"AutoDuty path loaded ({effectiveTerritory})",
             o.AutoDutyAvailable && o.AutoDutyPathExists,
-            o.AutoDutyAvailable ? (o.AutoDutyPathExists ? null : "territory 1044 path not loaded") : o.AutoDutyError);
+            o.AutoDutyAvailable ? (o.AutoDutyPathExists ? null : $"territory {effectiveTerritory} path not loaded") : o.AutoDutyError);
         (bool preferredPathPresent, string? preferredPathError) = this.CheckPreferredPathFile(effectivePathFile);
         report.Add(
             "autoduty-path-file",
@@ -264,8 +281,8 @@ public sealed class GameStateReader
         {
             report.Add(
                 "session-config",
-                "Session targets Praetorium (1044)",
-                config.DutyTerritory == PraetoriumTerritory,
+                $"Session targets duty {effectiveTerritory}",
+                config.DutyTerritory == effectiveTerritory && effectiveTerritory != 0,
                 $"duty {config.DutyTerritory}");
         }
 
@@ -276,6 +293,7 @@ public sealed class GameStateReader
     }
 
     private string? CollectAutoDutyState(
+        uint dutyTerritory,
         ref bool stopped,
         ref bool navigating,
         ref bool looping,
@@ -295,7 +313,7 @@ public sealed class GameStateReader
         if (TryRead(loopingResult, "IsLooping", ref error, out bool loopingValue))
             looping = loopingValue;
 
-        IpcValueResult<bool> pathResult = this.autoDuty.ContentHasPath(PraetoriumTerritory);
+        IpcValueResult<bool> pathResult = this.autoDuty.ContentHasPath(dutyTerritory);
         if (TryRead(pathResult, "ContentHasPath", ref error, out bool pathValue))
             pathExists = pathValue;
 
@@ -315,17 +333,67 @@ public sealed class GameStateReader
         return false;
     }
 
-    public IReadOnlyList<string> GetAvailablePraetoriumPathFiles()
+    public IReadOnlyList<string> GetAvailablePraetoriumPathFiles() =>
+        this.GetAvailablePathFiles(SessionDefaults.DefaultDutyTerritory);
+
+    public IReadOnlyList<string> GetAvailablePathFiles(uint dutyTerritory)
     {
         try
         {
             string directory = AutoDutyConfigInspector.GetPathsDirectory(this.pluginInterface.GetPluginConfigDirectory());
-            return AutoDutyConfigInspector.ListPraetoriumPathFiles(directory);
+            return AutoDutyConfigInspector.ListDutyPathFiles(directory, dutyTerritory);
         }
         catch (Exception ex)
         {
             this.log.Debug($"Enumerating AutoDuty path files failed: {ex.Message}");
-            return [SessionDefaults.PreferredPraetoriumPathFile];
+            return dutyTerritory == SessionDefaults.DefaultDutyTerritory
+                ? [SessionDefaults.PreferredPraetoriumPathFile]
+                : [];
+        }
+    }
+
+    public string GetDefaultPathFile(uint dutyTerritory)
+    {
+        IReadOnlyList<string> files = this.GetAvailablePathFiles(dutyTerritory);
+        if (dutyTerritory == SessionDefaults.DefaultDutyTerritory &&
+            files.Contains(SessionDefaults.PreferredPraetoriumPathFile, StringComparer.OrdinalIgnoreCase))
+        {
+            return SessionDefaults.PreferredPraetoriumPathFile;
+        }
+
+        return files.Count > 0 ? files[0] : SessionDefaults.PreferredPraetoriumPathFile;
+    }
+
+    public IReadOnlyList<DutyOption> GetAvailableDuties()
+    {
+        try
+        {
+            string directory = AutoDutyConfigInspector.GetPathsDirectory(this.pluginInterface.GetPluginConfigDirectory());
+            IReadOnlyList<uint> territories = AutoDutyConfigInspector.ListDutyTerritories(directory);
+            var options = new List<DutyOption>();
+            foreach (uint territory in territories)
+                options.Add(new DutyOption(territory, this.ResolveDutyName(territory)));
+            return options;
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug($"Enumerating AutoDuty duties failed: {ex.Message}");
+            return [new DutyOption(SessionDefaults.DefaultDutyTerritory, "The Praetorium")];
+        }
+    }
+
+    public unsafe int GetItemCount(uint itemId)
+    {
+        if (itemId == 0)
+            return 0;
+        try
+        {
+            InventoryManager* manager = InventoryManager.Instance();
+            return manager == null ? 0 : manager->GetInventoryItemCount(itemId);
+        }
+        catch
+        {
+            return 0;
         }
     }
 
@@ -346,22 +414,69 @@ public sealed class GameStateReader
         }
     }
 
-    private (bool? Unlocked, string? Error) ReadDutyUnlocked()
+    private (bool? Unlocked, short RequiredLevel, string? Error) ReadDutyUnlocked(uint territoryType) =>
+        this.TryResolveDuty(territoryType, out ContentFinderCondition? condition, out InstanceContent? instanceContent, out string? resolveError)
+            ? (Svc.UnlockState.IsInstanceContentUnlocked(instanceContent!.Value), condition!.Value.ClassJobLevelRequired, null)
+            : (null, 0, resolveError);
+
+    private bool TryResolveDuty(
+        uint territoryType,
+        out ContentFinderCondition? found,
+        out InstanceContent? instanceContent,
+        out string? error)
     {
+        found = null;
+        instanceContent = null;
+        error = null;
         try
         {
             ExcelSheet<ContentFinderCondition> sheet = Svc.Data.GetExcelSheet<ContentFinderCondition>();
-            ContentFinderCondition condition = sheet.GetRow(PraetoriumContentFinderCondition);
-            RowRef contentRef = condition.Content;
-            if (!contentRef.TryGetValue<InstanceContent>(out InstanceContent instanceContent))
-                return (null, "CFC 16 does not resolve to InstanceContent");
+            foreach (ContentFinderCondition condition in sheet)
+            {
+                if (!condition.TerritoryType.TryGetValue(out TerritoryType territory) ||
+                    territory.RowId != territoryType)
+                {
+                    continue;
+                }
 
-            return (Svc.UnlockState.IsInstanceContentUnlocked(instanceContent), null);
+                RowRef contentRef = condition.Content;
+                if (!contentRef.TryGetValue<InstanceContent>(out InstanceContent content))
+                    continue;
+                found = condition;
+                instanceContent = content;
+                return true;
+            }
+
+            error = $"no ContentFinderCondition found for territory {territoryType}";
+            return false;
         }
         catch (Exception ex)
         {
-            return (null, ex.Message);
+            error = ex.Message;
+            return false;
         }
+    }
+
+    private string ResolveDutyName(uint territoryType)
+    {
+        if (this.TryResolveDuty(territoryType, out ContentFinderCondition? condition, out _, out _) &&
+            condition is { } row)
+        {
+            try
+            {
+                string name = row.Name.ToString();
+                if (!string.IsNullOrWhiteSpace(name))
+                    return name;
+            }
+            catch
+            {
+                // fall through to generic label
+            }
+        }
+
+        return territoryType == SessionDefaults.DefaultDutyTerritory
+            ? "The Praetorium"
+            : $"Territory {territoryType}";
     }
 
     private (bool Available, bool IpcReady, bool JobReady, string? Error) ReadWrath()

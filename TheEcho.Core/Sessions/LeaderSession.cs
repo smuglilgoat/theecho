@@ -28,6 +28,7 @@ public sealed class LeaderTimeouts
     public TimeSpan LeaveDuty { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan Stop { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan Repair { get; init; } = TimeSpan.FromMinutes(12);
+    public TimeSpan Reconnect { get; init; } = TimeSpan.FromSeconds(60);
 }
 
 public sealed class LeaderSession
@@ -41,10 +42,12 @@ public sealed class LeaderSession
     private readonly IReadOnlyDictionary<string, string>? autoDutyOverrides;
     private string pathFileName = SessionDefaults.PreferredPraetoriumPathFile;
     private string? pathFileBase64;
+    private uint dutyTerritory = SessionDefaults.DefaultDutyTerritory;
     private RepairSettings repairSettings = new();
     private bool repairAfterRun;
     private readonly Dictionary<string, PeerInfo> followers = new();
     private readonly Dictionary<string, StateReport> states = new();
+    private readonly Dictionary<string, DateTimeOffset> disconnectedSince = new();
     private DateTimeOffset phaseSince;
     private int commandSequence;
 
@@ -119,7 +122,45 @@ public sealed class LeaderSession
         this.stopConditions = new StopConditions(
             targetRuns,
             this.stopConditions.MaxConsecutiveFailures,
-            this.stopConditions.MaxDuration);
+            this.stopConditions.MaxDuration,
+            this.stopConditions.StopItemId,
+            this.stopConditions.StopItemCount,
+            this.stopConditions.CompletedRuns);
+    }
+
+    public void SetDutyTerritoryBeforeStart(uint territoryType)
+    {
+        if (this.Phase != LeaderPhase.Idle)
+            throw new InvalidOperationException($"Cannot change duty from phase {this.Phase}.");
+        if (territoryType == 0)
+            throw new ArgumentOutOfRangeException(nameof(territoryType), "Duty territory must be non-zero.");
+        this.dutyTerritory = territoryType;
+    }
+
+    public void SetCompletedRunsBeforeStart(int completedRuns)
+    {
+        if (this.Phase != LeaderPhase.Idle)
+            throw new InvalidOperationException($"Cannot change completed runs from phase {this.Phase}.");
+        this.stopConditions = new StopConditions(
+            this.stopConditions.TargetRuns,
+            this.stopConditions.MaxConsecutiveFailures,
+            this.stopConditions.MaxDuration,
+            this.stopConditions.StopItemId,
+            this.stopConditions.StopItemCount,
+            completedRuns);
+    }
+
+    public void SetStopOptionsBeforeStart(TimeSpan? maxDuration, uint? stopItemId, int? stopItemCount)
+    {
+        if (this.Phase != LeaderPhase.Idle)
+            throw new InvalidOperationException($"Cannot change stop options from phase {this.Phase}.");
+        this.stopConditions = new StopConditions(
+            this.stopConditions.TargetRuns,
+            this.stopConditions.MaxConsecutiveFailures,
+            maxDuration,
+            stopItemId,
+            stopItemCount,
+            this.stopConditions.CompletedRuns);
     }
 
     public void SetPathFileNameBeforeStart(string fileName, string? pathFileBase64 = null)
@@ -164,13 +205,16 @@ public sealed class LeaderSession
         string[] expectedParty = [this.self.ContentId, .. this.followers.Keys.OrderBy(x => x, StringComparer.Ordinal)];
         this.Config = new SessionConfig
         {
-            DutyTerritory = 1044,
+            DutyTerritory = this.dutyTerritory,
             TargetRuns = this.stopConditions.TargetRuns,
             LeaderCid = this.self.ContentId,
             ExpectedPartyCids = expectedParty,
             PathFileName = this.pathFileName,
             PathFileBase64 = this.pathFileBase64,
             Repair = CloneRepair(this.repairSettings),
+            StopItemId = this.stopConditions.StopItemId,
+            StopItemCount = this.stopConditions.StopItemCount,
+            TimeLimitMinutes = this.stopConditions.MaxDuration is { } duration ? (int)Math.Ceiling(duration.TotalMinutes) : null,
             AutoDutyOverrides = new Dictionary<string, string>(this.autoDutyOverrides ?? SessionDefaults.AutoDutyOverrides()),
         };
 
@@ -222,7 +266,26 @@ public sealed class LeaderSession
             _ => null,
         };
 
-        if (timeout is { } limit && this.now() - this.phaseSince >= limit)
+        DateTimeOffset current = this.now();
+        if (this.stopConditions.IsTimeLimitReached(current))
+        {
+            this.StopReason = StopReason.TimeLimitReached;
+            await this.StopAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        foreach ((string cid, DateTimeOffset since) in this.disconnectedSince)
+        {
+            if (current - since >= this.timeouts.Reconnect)
+            {
+                await this.AbortAsync(
+                    $"follower {cid} did not reconnect within {this.timeouts.Reconnect}",
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        if (timeout is { } limit && current - this.phaseSince >= limit)
             await this.AbortAsync($"{this.Phase} timed out after {limit}", cancellationToken).ConfigureAwait(false);
     }
 
@@ -238,12 +301,26 @@ public sealed class LeaderSession
 
     public async Task OnFollowerDisconnectedAsync(string contentId, CancellationToken cancellationToken = default)
     {
-        if (!this.followers.Remove(contentId))
+        if (!this.followers.ContainsKey(contentId))
             return;
 
-        this.states.Remove(contentId);
-        if (this.IsActive)
-            await this.AbortAsync($"follower {contentId} disconnected", cancellationToken).ConfigureAwait(false);
+        if (!this.IsActive)
+        {
+            this.followers.Remove(contentId);
+            this.states.Remove(contentId);
+            this.disconnectedSince.Remove(contentId);
+            return;
+        }
+
+        StateReport previous = this.states.TryGetValue(contentId, out StateReport? found)
+            ? found
+            : new StateReport();
+        StateReport disconnected = CloneReport(previous);
+        disconnected.Phase = LocalPhase.Disconnected;
+        disconnected.Error = null;
+        this.states[contentId] = disconnected;
+        this.disconnectedSince[contentId] = this.now();
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     private async Task HandleHelloAsync(Message message, CancellationToken cancellationToken)
@@ -253,12 +330,24 @@ public sealed class LeaderSession
             return;
 
         string? reject = null;
+        bool rejoin = false;
         if (peer.ProtocolVersion != ProtocolConstants.Version)
             reject = $"unsupported protocol version {peer.ProtocolVersion}";
         else if (peer.ContentId == this.self.ContentId)
             reject = "content id matches leader";
         else if (this.Phase != LeaderPhase.Idle)
-            reject = "session active";
+        {
+            if (this.SessionId is not null &&
+                message.SessionId == this.SessionId &&
+                this.followers.ContainsKey(peer.ContentId))
+            {
+                rejoin = true;
+            }
+            else
+            {
+                reject = "session active";
+            }
+        }
         else if (this.followers.ContainsKey(peer.ContentId))
             reject = "duplicate content id";
         else if (this.followers.Count >= 3)
@@ -277,11 +366,25 @@ public sealed class LeaderSession
         }
 
         this.followers[peer.ContentId] = peer;
-        this.states[peer.ContentId] = new StateReport { Phase = LocalPhase.Connected };
+        if (rejoin)
+        {
+            this.disconnectedSince.Remove(peer.ContentId);
+            if (!this.states.TryGetValue(peer.ContentId, out StateReport? existing) ||
+                existing.Phase == LocalPhase.Disconnected)
+            {
+                this.states[peer.ContentId] = new StateReport { Phase = LocalPhase.Connected };
+            }
+        }
+        else
+        {
+            this.states[peer.ContentId] = new StateReport { Phase = LocalPhase.Connected };
+        }
+
         await this.host.SendToFollowerAsync(peer.ContentId, new Message
         {
             Kind = MessageKind.Welcome,
             SenderCid = this.self.ContentId,
+            SessionId = rejoin ? this.SessionId : null,
             Peer = this.self,
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -382,7 +485,10 @@ public sealed class LeaderSession
     private async Task HandleRunFinishedAsync(CancellationToken cancellationToken)
     {
         this.stopConditions.RecordCompletedRun();
-        StopDecision decision = this.stopConditions.Evaluate(this.now());
+        int? currentItemCount = this.states.TryGetValue(this.self.ContentId, out StateReport? selfState)
+            ? selfState.StopItemCount
+            : null;
+        StopDecision decision = this.stopConditions.Evaluate(this.now(), currentItemCount);
         if (decision.ShouldStop)
             this.StopReason = decision.Reason;
 
@@ -496,6 +602,7 @@ public sealed class LeaderSession
         Error = report.Error,
         PreflightChecks = [.. report.PreflightChecks],
         LowestGearPercent = report.LowestGearPercent,
+        StopItemCount = report.StopItemCount,
     };
 
     private static SessionConfig CloneConfig(SessionConfig config) => new()
@@ -507,6 +614,9 @@ public sealed class LeaderSession
         PathFileName = config.PathFileName,
         PathFileBase64 = config.PathFileBase64,
         Repair = CloneRepair(config.Repair),
+        StopItemId = config.StopItemId,
+        StopItemCount = config.StopItemCount,
+        TimeLimitMinutes = config.TimeLimitMinutes,
         AutoDutyOverrides = new Dictionary<string, string>(config.AutoDutyOverrides),
     };
 

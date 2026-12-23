@@ -74,6 +74,27 @@ public sealed class StopConditionsTests
     }
 
     [Fact]
+    public void Evaluate_ItemCountReached_Stops()
+    {
+        var stop = new StopConditions(5, stopItemId: 28, stopItemCount: 3);
+        stop.Start(Start);
+
+        Assert.False(stop.Evaluate(Start, 2).ShouldStop);
+        Assert.Equal(StopReason.ItemCountReached, stop.Evaluate(Start, 3).Reason);
+    }
+
+    [Fact]
+    public void Constructor_InitialCompletedRuns_ResumesRemainingTarget()
+    {
+        var stop = new StopConditions(3, initialCompletedRuns: 2);
+        stop.Start(Start);
+        Assert.Equal(2, stop.CompletedRuns);
+        Assert.False(stop.Evaluate(Start).ShouldStop);
+        stop.RecordCompletedRun();
+        Assert.Equal(StopReason.TargetReached, stop.Evaluate(Start).Reason);
+    }
+
+    [Fact]
     public void Start_CalledTwice_Throws()
     {
         var stop = new StopConditions(1);
@@ -99,5 +120,9 @@ public sealed class StopConditionsTests
         string failed = RunNotificationText.Format(
             new RunCompletion(1, 5, new StopDecision(StopReason.FailureBudgetExceeded)));
         Assert.Contains("failure budget exceeded", failed);
+
+        string item = RunNotificationText.Format(
+            new RunCompletion(1, 5, new StopDecision(StopReason.ItemCountReached)));
+        Assert.Contains("item count reached", item);
     }
 }

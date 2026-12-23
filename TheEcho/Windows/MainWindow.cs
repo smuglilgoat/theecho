@@ -24,8 +24,8 @@ public sealed class MainWindow : Window, IDisposable
         ("Level 50+ / duty unlocked", ["level", "unlock"], false),
         ("AutoDuty IPC ready", ["autoduty"], false),
         ("AutoDuty stopped", ["autoduty-stopped"], false),
-        ("Praetorium path loaded", ["autoduty-path"], false),
-        ("Praetorium path file present", ["autoduty-path-file"], false),
+        ("Duty path loaded", ["autoduty-path"], false),
+        ("Duty path file present", ["autoduty-path-file"], false),
         ("AutoDuty config readable", ["autoduty-config"], false),
         ("Multibox OFF (operator check)", ["autoduty-multibox"], true),
         ("vnavmesh ready", ["vnavmesh"], false),
@@ -40,6 +40,8 @@ public sealed class MainWindow : Window, IDisposable
     private int runsInput;
     private int lastKnownTargetRuns;
     private IReadOnlyList<string>? availablePaths;
+    private uint availablePathsDuty;
+    private IReadOnlyList<DutyOption>? availableDuties;
     private IReadOnlyList<RepairNpcOption>? availableRepairNpcs;
     private string repairNpcFilter = string.Empty;
     private string? actionError;
@@ -187,10 +189,39 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.Separator();
 
         RepairSettings repair = this.runtime.CurrentRepairSettings;
-        IReadOnlyList<string> paths = this.availablePaths ??= this.runtime.GetAvailablePraetoriumPaths();
+        IReadOnlyList<DutyOption> duties = this.availableDuties ??= this.runtime.GetAvailableDuties();
+        if (this.availablePaths is null || this.availablePathsDuty != this.runtime.SelectedDutyTerritory)
+        {
+            this.availablePaths = this.runtime.GetAvailablePathFiles();
+            this.availablePathsDuty = this.runtime.SelectedDutyTerritory;
+        }
+
+        IReadOnlyList<string> paths = this.availablePaths;
 
         using (ImRaii.Disabled(!idle))
         {
+            ImGui.TextUnformatted("Duty");
+            string selectedDuty = duties.FirstOrDefault(d => d.TerritoryType == this.runtime.SelectedDutyTerritory)?.Name
+                                  ?? $"Territory {this.runtime.SelectedDutyTerritory}";
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.BeginCombo("##dutySelector", $"{selectedDuty} ({this.runtime.SelectedDutyTerritory})"))
+            {
+                foreach (DutyOption duty in duties)
+                {
+                    bool selected = duty.TerritoryType == this.runtime.SelectedDutyTerritory;
+                    if (ImGui.Selectable($"{duty.Name} ({duty.TerritoryType})", selected))
+                    {
+                        this.CallAction(() => this.runtime.SetDutyTerritoryAsync(duty.TerritoryType), "Set duty");
+                        this.availablePaths = null;
+                    }
+
+                    if (selected)
+                        ImGui.SetItemDefaultFocus();
+                }
+
+                ImGui.EndCombo();
+            }
+
             ImGui.TextUnformatted("AutoDuty path (same on all four)");
             string selectedPath = this.runtime.SelectedPathFileName;
             ImGui.SetNextItemWidth(-1);
@@ -223,10 +254,60 @@ public sealed class MainWindow : Window, IDisposable
 
             ImGui.Spacing();
             ImGui.Separator();
+            ImGui.TextUnformatted("Optional stop conditions (0 = off)");
+            int timeLimit = this.runtime.TimeLimitMinutes;
+            ImGui.SetNextItemWidth(100 * ImGuiHelpers.GlobalScale);
+            if (ImGui.InputInt("##timeLimitMinutes", ref timeLimit))
+            {
+                timeLimit = Math.Max(0, timeLimit);
+                this.CallAction(
+                    () => this.runtime.SetStopOptionsAsync(timeLimit, this.runtime.StopItemId, this.runtime.StopItemCount),
+                    "Set time limit");
+            }
+
+            ImGui.SameLine();
+            ImGui.TextUnformatted("time limit (minutes)");
+
+            int itemId = (int)this.runtime.StopItemId;
+            int itemCount = this.runtime.StopItemCount;
+            ImGui.SetNextItemWidth(100 * ImGuiHelpers.GlobalScale);
+            if (ImGui.InputInt("##stopItemId", ref itemId))
+            {
+                itemId = Math.Max(0, itemId);
+                this.CallAction(
+                    () => this.runtime.SetStopOptionsAsync(this.runtime.TimeLimitMinutes, (uint)itemId, this.runtime.StopItemCount),
+                    "Set stop item");
+            }
+
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(80 * ImGuiHelpers.GlobalScale);
+            if (ImGui.InputInt("##stopItemCount", ref itemCount))
+            {
+                itemCount = Math.Max(0, itemCount);
+                this.CallAction(
+                    () => this.runtime.SetStopOptionsAsync(this.runtime.TimeLimitMinutes, this.runtime.StopItemId, itemCount),
+                    "Set stop item count");
+            }
+
+            ImGui.SameLine();
+            ImGui.TextUnformatted("item id / count");
+
+            ImGui.Spacing();
+            ImGui.Separator();
             ImGui.TextUnformatted("Auto repair gear");
             bool repairEnabled = repair.Enabled;
             if (ImGui.Checkbox("Check before first run and after each run", ref repairEnabled))
                 this.UpdateRepairSettings(s => s.Enabled = repairEnabled, "Set auto repair");
+
+            ImGui.SameLine();
+            if (ImGui.Button("Repair all now"))
+                this.CallAction(
+                    () =>
+                    {
+                        this.runtime.RepairAllNow();
+                        return Task.CompletedTask;
+                    },
+                    "Repair all now");
 
             ImGui.TextUnformatted($"Repair trigger: <= {repair.TriggerPercent}%");
             ImGui.SetNextItemWidth(-1);
@@ -382,6 +463,25 @@ public sealed class MainWindow : Window, IDisposable
                     : string.Empty;
         if (!string.IsNullOrEmpty(blocker))
             ImGui.TextWrapped(blocker);
+
+        bool canRetry = idle &&
+                        this.runtime.LastSessionPhase == LeaderPhase.Aborted &&
+                        armedFollowers == 3 &&
+                        this.runtime.LastSessionCompletedRuns < this.runtime.TargetRuns;
+        if (this.runtime.LastSessionPhase == LeaderPhase.Aborted)
+        {
+            using (ImRaii.Disabled(!canRetry))
+            {
+                if (ImGui.Button("Retry / Resume"))
+                    this.CallAction(() => this.runtime.RetryResumeAsync(), "Retry / Resume");
+            }
+
+            ImGui.SameLine();
+            ImGui.TextDisabled(
+                this.runtime.LastSessionCompletedRuns > 0
+                    ? $"resume from {this.runtime.LastSessionCompletedRuns}/{this.runtime.TargetRuns} completed"
+                    : "retry aborted session");
+        }
 
         ImGui.Spacing();
         ImGui.TextDisabled("PEERS");
@@ -608,6 +708,7 @@ public sealed class MainWindow : Window, IDisposable
                 () =>
                 {
                     this.availablePaths = null;
+                    this.availableDuties = null;
                     this.availableRepairNpcs = null;
                     this.runtime.RefreshPreflight();
                     return Task.CompletedTask;

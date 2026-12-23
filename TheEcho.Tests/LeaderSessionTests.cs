@@ -438,24 +438,102 @@ public sealed class LeaderSessionTests
     }
 
     [Fact]
-    public async Task FollowerDisconnect_AbortsAndStopsRemainingFollowers()
+    public async Task FollowerDisconnect_AllowsReconnectWithinGrace_ThenAbortsAfterTimeout()
     {
         var rig = new Rig();
         await rig.ReachAsync(LeaderPhase.Navigating);
 
         await rig.Session.OnFollowerDisconnectedAsync("f2");
 
+        Assert.Equal(LeaderPhase.Navigating, rig.Session.Phase);
+        Assert.Equal(LocalPhase.Disconnected, rig.Session.PeerStates["f2"].Phase);
+        Assert.Equal(3, rig.Session.Followers.Count);
+
+        await rig.Session.ReceiveAsync(new Message
+        {
+            Kind = MessageKind.Hello,
+            SenderCid = "f2",
+            SessionId = rig.Session.SessionId,
+            Peer = rig.Followers[1],
+        });
+
+        Assert.Equal(LeaderPhase.Navigating, rig.Session.Phase);
+        Assert.Equal(LocalPhase.Connected, rig.Session.PeerStates["f2"].Phase);
+        Assert.Equal(3, rig.Session.Followers.Count);
+        await rig.FollowerStateAsync("f2", TestData.Navigating());
+        Assert.Equal(LocalPhase.Navigating, rig.Session.PeerStates["f2"].Phase);
+
+        await rig.Session.OnFollowerDisconnectedAsync("f2");
+        rig.Clock.Advance(TimeSpan.FromSeconds(61));
+        await rig.Session.TickAsync();
+
         Assert.Equal(LeaderPhase.Aborted, rig.Session.Phase);
-        Assert.Contains("f2 disconnected", rig.Session.Error);
-        Assert.Equal(2, rig.Session.Followers.Count);
-        Assert.False(rig.Session.Followers.ContainsKey("f2"));
-        List<(string ContentId, Message Message)> stops =
-            rig.Host.SentToFollowers.Where(x => x.Message.Kind == MessageKind.Command && x.Message.Command!.Type == CommandType.Stop).ToList();
-        Assert.Equal(2, stops.Count);
-        Assert.DoesNotContain(stops, x => x.ContentId == "f2");
-        Assert.Contains(stops, x => x.ContentId == "f1");
-        Assert.Contains(stops, x => x.ContentId == "f3");
+        Assert.Contains("did not reconnect", rig.Session.Error);
+        Assert.Equal(3, rig.CommandCount(CommandType.Stop));
         Assert.Equal(1, rig.ActionCount(LeaderAction.StopLocal));
+    }
+
+    [Fact]
+    public async Task RetryResume_PreservesCompletedRunsAndTarget()
+    {
+        var rig = new Rig(targetRuns: 3);
+        await rig.ReachAsync(LeaderPhase.Navigating);
+        await rig.AllStateAsync(TestData.CompletedDuty());
+        await rig.AllStateAsync(TestData.LeftDuty());
+        Assert.Equal(1, rig.Session.CompletedRuns);
+
+        await rig.Session.StopAsync();
+        await rig.AllStateAsync(TestData.Stopped());
+        Assert.Equal(LeaderPhase.Completed, rig.Session.Phase);
+
+        var resumedRig = new Rig(targetRuns: 3);
+        await resumedRig.ConnectArmedAsync();
+        resumedRig.Session.SetCompletedRunsBeforeStart(1);
+        SessionConfig config = await resumedRig.Session.StartAsync();
+        Assert.Equal(3, config.TargetRuns);
+
+        await resumedRig.AllStateAsync(new StateReport { Phase = LocalPhase.Ready, AutoDutyStopped = true });
+        await resumedRig.AllStateAsync(TestData.Ready(resumedRig.PartyCids, resumedRig.Leader.ContentId));
+        await resumedRig.AllStateAsync(TestData.InDuty());
+        await resumedRig.AllStateAsync(TestData.Navigating());
+        await resumedRig.AllStateAsync(TestData.CompletedDuty());
+        await resumedRig.AllStateAsync(TestData.LeftDuty());
+        Assert.Equal(2, resumedRig.Session.CompletedRuns);
+        Assert.Equal(LeaderPhase.Queuing, resumedRig.Session.Phase);
+    }
+
+    [Fact]
+    public async Task TimeLimitReachedDuringRun_StopsSession()
+    {
+        var timed = new Rig(targetRuns: 5);
+        await timed.ConnectArmedAsync();
+        timed.Session.SetStopOptionsBeforeStart(TimeSpan.FromMinutes(1), null, null);
+        await timed.Session.StartAsync();
+        await timed.AllStateAsync(new StateReport { Phase = LocalPhase.Ready, AutoDutyStopped = true });
+        await timed.AllStateAsync(TestData.Ready(timed.PartyCids, timed.Leader.ContentId));
+        await timed.AllStateAsync(TestData.InDuty());
+        await timed.AllStateAsync(TestData.Navigating());
+        timed.Clock.Advance(TimeSpan.FromMinutes(1));
+        await timed.Session.TickAsync();
+
+        Assert.Equal(LeaderPhase.Stopping, timed.Session.Phase);
+        Assert.Equal(StopReason.TimeLimitReached, timed.Session.StopReason);
+        Assert.Equal(3, timed.CommandCount(CommandType.Stop));
+    }
+
+    [Fact]
+    public async Task DutyAndStopOptions_PropagateToSessionConfig()
+    {
+        var rig = new Rig(targetRuns: 5);
+        await rig.ConnectArmedAsync();
+        rig.Session.SetDutyTerritoryBeforeStart(1234);
+        rig.Session.SetStopOptionsBeforeStart(TimeSpan.FromMinutes(15), 28, 100);
+        SessionConfig config = await rig.Session.StartAsync();
+
+        Assert.Equal(1234u, config.DutyTerritory);
+        Assert.Equal(28u, config.StopItemId);
+        Assert.Equal(100, config.StopItemCount);
+        Assert.Equal(15, config.TimeLimitMinutes);
     }
 
     [Fact]

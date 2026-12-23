@@ -101,11 +101,15 @@ public sealed class AddonActions
 
         try
         {
-            bool sent = target.WorldId == (int)Svc.PlayerState.CurrentWorld.RowId
+            bool sameWorld = target.WorldId == (int)Svc.PlayerState.CurrentWorld.RowId;
+            bool sent = sameWorld
                 ? invite->InviteToParty(contentId, target.Name, (ushort)target.WorldId)
                 : invite->InviteToPartyContentId(contentId, 0);
             if (sent)
-                this.log.Debug($"Invited {target.Name} ({target.ContentId}).");
+                this.log.Debug(
+                    sameWorld
+                        ? $"Invited {target.Name} ({target.ContentId}) in same world."
+                        : $"Invited cross-world {target.Name}@{target.WorldId} ({target.ContentId}).");
             return sent;
         }
         catch (Exception ex)

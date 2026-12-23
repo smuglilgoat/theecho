@@ -49,6 +49,24 @@ public sealed class AutoDutyConfigInspectorTests : IDisposable
     }
 
     [Fact]
+    public void ListDutyPathFiles_AndTerritories_HandleOtherDuties()
+    {
+        string dir = Path.Combine(this.tempDir, "paths");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "(1044) The Praetorium.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "(1234) Cutter's Cry.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "(1234) Cutter's Cry alt.json"), "{}");
+
+        Assert.Equal(
+            ["(1234) Cutter's Cry alt.json", "(1234) Cutter's Cry.json"],
+            AutoDutyConfigInspector.ListDutyPathFiles(dir, 1234));
+        Assert.Equal([1044u, 1234u], AutoDutyConfigInspector.ListDutyTerritories(dir));
+        Assert.True(AutoDutyConfigInspector.TryParsePathTerritory("(1044) The Praetorium.json", out uint parsed));
+        Assert.Equal(1044u, parsed);
+        Assert.False(AutoDutyConfigInspector.TryParsePathTerritory("bad.json", out _));
+    }
+
+    [Fact]
     public void EnsurePathFile_WritesAndOverwritesContent()
     {
         string dir = Path.Combine(this.tempDir, "paths");

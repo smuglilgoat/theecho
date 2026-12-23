@@ -48,6 +48,7 @@ public sealed class FollowerSession
     {
         Kind = MessageKind.Hello,
         SenderCid = this.self.ContentId,
+        SessionId = this.SessionId,
         Peer = this.self,
     };
 

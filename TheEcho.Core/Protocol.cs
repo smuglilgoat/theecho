@@ -8,6 +8,7 @@ public static class ProtocolConstants
 
 public static class SessionDefaults
 {
+    public const uint DefaultDutyTerritory = 1044;
     public const string PreferredPraetoriumPathFile = "(1044) The Praetorium.json";
 
     public static Dictionary<string, string> AutoDutyOverrides() => new()
@@ -36,6 +37,7 @@ public enum MessageKind
     Ack,
     Ping,
     Pong,
+    RepairNow,
 }
 
 public enum LocalPhase
@@ -93,13 +95,16 @@ public sealed class PeerInfo
 
 public sealed class SessionConfig
 {
-    public uint DutyTerritory { get; set; } = 1044;
+    public uint DutyTerritory { get; set; } = SessionDefaults.DefaultDutyTerritory;
     public int TargetRuns { get; set; } = 1;
     public string LeaderCid { get; set; } = string.Empty;
     public string[] ExpectedPartyCids { get; set; } = [];
     public string PathFileName { get; set; } = SessionDefaults.PreferredPraetoriumPathFile;
     public string? PathFileBase64 { get; set; }
     public RepairSettings Repair { get; set; } = new();
+    public uint? StopItemId { get; set; }
+    public int? StopItemCount { get; set; }
+    public int? TimeLimitMinutes { get; set; }
     public Dictionary<string, string> AutoDutyOverrides { get; set; } = new();
 }
 
@@ -113,6 +118,8 @@ public sealed class RepairSettings
 }
 
 public sealed record RepairNpcOption(uint DataId, string Name, string Location);
+
+public sealed record DutyOption(uint TerritoryType, string Name);
 
 public sealed class StateReport
 {
@@ -128,6 +135,7 @@ public sealed class StateReport
     public string? Error { get; set; }
     public PreflightCheck[] PreflightChecks { get; set; } = [];
     public double? LowestGearPercent { get; set; }
+    public int? StopItemCount { get; set; }
 }
 
 public sealed class Command
@@ -153,5 +161,6 @@ public sealed class Message
     public SessionConfig? Config { get; set; }
     public Command? Command { get; set; }
     public AckPayload? Ack { get; set; }
+    public RepairSettings? Repair { get; set; }
     public string? Error { get; set; }
 }
