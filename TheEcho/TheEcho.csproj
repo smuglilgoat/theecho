@@ -1,0 +1,15 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.0.0.1</Version>
+    <Author>smuglilgoat</Author>
+    <Name>The Echo</Name>
+    <Punchline>Coordinate a four-client AutoDuty farm of The Praetorium</Punchline>
+    <Description>Multi-instance orchestration for AutoDuty, Wrath Combo and BossMod: party setup, queue sync, reloop and stop conditions.</Description>
+    <RepoUrl>https://github.com/smuglilgoat/theecho</RepoUrl>
+    <Tags>autoduty;multibox;duty</Tags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ECommons" Version="3.2.1.31" />
+  </ItemGroup>
+</Project>

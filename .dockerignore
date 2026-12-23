@@ -1,0 +1,6 @@
+.git
+.agents
+**/bin
+**/obj
+docs
+Dockerfile
