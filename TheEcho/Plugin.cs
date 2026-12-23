@@ -41,6 +41,8 @@ public sealed class Plugin : IDalamudPlugin
 
         this.windowSystem.AddWindow(this.mainWindow);
         PluginInterface.UiBuilder.Draw += this.OnDraw;
+        PluginInterface.UiBuilder.OpenMainUi += this.OpenMainWindow;
+        PluginInterface.UiBuilder.OpenConfigUi += this.OpenMainWindow;
         Svc.Framework.Update += this.OnFrameworkUpdate;
         Commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
@@ -57,6 +59,8 @@ public sealed class Plugin : IDalamudPlugin
         Commands.RemoveHandler(CommandName);
         Svc.Framework.Update -= this.OnFrameworkUpdate;
         PluginInterface.UiBuilder.Draw -= this.OnDraw;
+        PluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
+        PluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.runtime.Dispose();
         this.windowSystem.RemoveAllWindows();
         this.mainWindow.Dispose();
@@ -65,6 +69,8 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private void OnDraw() => this.windowSystem.Draw();
+
+    private void OpenMainWindow() => this.mainWindow.IsOpen = true;
 
     private void OnFrameworkUpdate(IFramework framework) => this.runtime.OnFrameworkUpdate();
 
