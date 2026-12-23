@@ -1,0 +1,94 @@
+using System.Text.Json;
+
+namespace TheEcho.Core.Sync;
+
+public sealed record AutoDutyConfigState(bool FileFound, bool Host, string PipeName, string? Error)
+{
+    public bool IsUsable => this.Error is null;
+}
+
+public static class AutoDutyConfigInspector
+{
+    public const string DefaultPipeName = "AutoDutyPipe";
+
+    public static string GetConfigPath(string echoConfigDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(echoConfigDirectory);
+        string? parent = Path.GetDirectoryName(echoConfigDirectory);
+        if (string.IsNullOrEmpty(parent))
+            throw new ArgumentException("Echo config directory has no parent.", nameof(echoConfigDirectory));
+        return Path.Combine(parent, "AutoDuty", "AutoDutyConfigV2.json");
+    }
+
+    public static AutoDutyConfigState InspectFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!File.Exists(path))
+            return new AutoDutyConfigState(false, false, DefaultPipeName, null);
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !TryGetProperty(root, "multibox", out JsonElement multibox) ||
+                multibox.ValueKind != JsonValueKind.Object)
+            {
+                return new AutoDutyConfigState(true, false, DefaultPipeName, null);
+            }
+
+            bool host = TryGetProperty(multibox, "host", out JsonElement hostElement) &&
+                        hostElement.ValueKind is JsonValueKind.True or JsonValueKind.False &&
+                        hostElement.GetBoolean();
+            string pipeName = TryGetProperty(multibox, "pipeName", out JsonElement pipeElement) &&
+                              pipeElement.ValueKind == JsonValueKind.String &&
+                              !string.IsNullOrWhiteSpace(pipeElement.GetString())
+                ? pipeElement.GetString()!
+                : DefaultPipeName;
+            return new AutoDutyConfigState(true, host, pipeName, null);
+        }
+        catch (Exception ex)
+        {
+            return new AutoDutyConfigState(true, false, DefaultPipeName, ex.Message);
+        }
+    }
+
+    public static bool IsPipePresent(string pipeName)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(pipeName))
+            return false;
+
+        try
+        {
+            string target = pipeName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                ? pipeName[..^4]
+                : pipeName;
+            foreach (string path in Directory.EnumerateFiles(@"\\.\pipe\"))
+            {
+                if (string.Equals(Path.GetFileName(path), target, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch
+        {
+            // Pipe enumeration is best-effort; preflight still has the config warning.
+        }
+
+        return false;
+    }
+
+    private static bool TryGetProperty(JsonElement element, string name, out JsonElement value)
+    {
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+}

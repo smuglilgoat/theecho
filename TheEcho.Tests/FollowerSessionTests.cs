@@ -42,6 +42,12 @@ public sealed class FollowerSessionTests
         await rejected.ReceiveAsync(new Message { Kind = MessageKind.Welcome, Error = "group full" });
         Assert.Equal(LocalPhase.Faulted, rejected.Phase);
         Assert.Equal("group full", rejected.LatestReport!.Error);
+
+        var leader = TestData.Peer("leader", "Leader");
+        var (withLeader, _) = Create();
+        await withLeader.ReceiveAsync(new Message { Kind = MessageKind.Welcome, Peer = leader });
+        Assert.Equal(LocalPhase.Connected, withLeader.Phase);
+        Assert.Equal("leader", withLeader.LeaderPeer!.ContentId);
     }
 
     [Fact]

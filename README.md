@@ -33,5 +33,8 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
 - Phase 2: pure protocol/session core in `TheEcho.Core` + tests in
   `TheEcho.Tests` (done): frame codec, stop conditions, leader/follower
   session state machines, in-memory transport happy-path test.
-- Orchestration/game wiring (`TheEcho` plugin) is next (Phase 3+); see the
-  plan.
+- Phase 3: local layer in `TheEcho/Local` (done): AutoDuty IPC client, duty
+  event tracker, party/queue/leave addon actions, game-state observation and
+  per-instance preflight. `/theecho preflight` logs/shows the local report.
+- Orchestration/game wiring (transport + leader/follower hosts) is Phase 4+;
+  see the plan.

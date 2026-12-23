@@ -174,11 +174,23 @@ no host `dotnet` install).
 ## Verification limits (what we could not check here)
 
 - No live FFXIV/Dalamud client; all game/IPC behavior is source-derived and
-  pinned, not runtime-demonstrated. Only the build/package step was verified
-  in Docker.
-- No `dotnet`/Dalamud SDK on the host itself; builds go through
-  `scripts/dotnet.sh` (Docker). Live four-client verification still needs a
-  Windows/Wine game environment.
+  pinned, not runtime-demonstrated. Build/package and pure tests were verified
+  in Docker (Phase 1-3); live preflight/addon probes (`/theecho preflight`,
+  invite accept, queue pop, AutoDuty IPC) still need a game client.
+- Phase 3 local layer compiles against Dalamud SDK 15.0.0 + ECommons 3.2.1.31:
+  `AddonActions` uses ECommons `AddonMaster.ContentsFinderConfirm` /
+  `SelectYesno`, native `InfoProxyPartyInvite` (`InviterName`, `InviterWorldId`,
+  generated `InviteToParty` overloads), and `Chat.ExecuteCommand`; leave-duty
+  fallback uses AutoDuty's `/ad exitduty` command rather than raw addon
+  callbacks (verify command availability live).
+- `GameStateReader` party leader detection uses `IPartyList.PartyLeaderIndex`
+  + member `ContentId`, and ensures self is included only when `PartyId != 0`;
+  verify the exact party-list inclusion/index semantics on a live four-client
+  party before relying on `PartyLeaderCid` for gate decisions.
+- `AutoDuty.PushConfigOverrides` object payload serialization
+  (`Dictionary<string,string>` through an `object` gate) still needs a live
+  probe; `AutoDutyClient` reports OK/value/error separately so the fallback
+  path can be chosen without guessing.
 - AutoDuty config JSON property names for `multibox` (`Host`, `PipeName`,
   etc.) and `AutoDutyConfigV2.json` location assume EzConfig/Dalamud path
   behavior; verify on the operator's installation before relying on file

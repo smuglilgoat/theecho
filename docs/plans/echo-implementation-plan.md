@@ -297,6 +297,14 @@ Phase 0 decisions are settled:
 - Phase 2 completed: `TheEcho.Core` (protocol DTOs, frame codec, stop
   conditions, leader/follower session state machines) with 53 xUnit tests in
   `TheEcho.Tests`; `dotnet test` and plugin build pass (0 warnings).
+- Phase 3 completed: `TheEcho/Local` — `AutoDutyClient` (raw IPC with
+  availability/error distinction, override push/pop, Run/Start/Stop/state),
+  `DutyTracker` (DutyCompleted event), `AddonActions` (ContentsFinderConfirm
+  commence, leader-only SelectYesno invite accept, `/leave`, `/ad exitduty`
+  fallback), `GameStateReader`/`LocalObservation` (party, duty, plugin probes,
+  AutoDuty config inspection) and `CapturePreflight`; `/theecho preflight`
+  runs it in-game. 60 xUnit tests pass; plugin builds 0 warnings. Live-client
+  addon/IPC behavior not yet exercised.
 
 ## Open questions blocking polish (not skeleton)
 

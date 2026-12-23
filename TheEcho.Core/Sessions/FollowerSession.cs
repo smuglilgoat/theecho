@@ -41,6 +41,7 @@ public sealed class FollowerSession
     public string? SessionId { get; private set; }
     public SessionConfig? Config { get; private set; }
     public StateReport? LatestReport { get; private set; }
+    public PeerInfo? LeaderPeer { get; private set; }
 
     public Message CreateHello() => new()
     {
@@ -110,6 +111,9 @@ public sealed class FollowerSession
     {
         if (this.Phase != LocalPhase.Disconnected)
             return;
+
+        if (string.IsNullOrEmpty(message.Error) && message.Peer is not null)
+            this.LeaderPeer = message.Peer;
 
         this.Phase = string.IsNullOrEmpty(message.Error) ? LocalPhase.Connected : LocalPhase.Faulted;
         if (!string.IsNullOrEmpty(message.Error))
