@@ -26,7 +26,9 @@ public sealed record LeaderPeerView(
     bool Armed,
     LocalPhase? Phase,
     string? Error,
-    IReadOnlyDictionary<string, string> PluginVersions);
+    IReadOnlyDictionary<string, string> PluginVersions,
+    IReadOnlyList<PreflightCheck> PreflightChecks,
+    double? LowestGearPercent);
 
 /// <summary>
 /// Wires the pure session state machines and pipe transports to the local
@@ -238,6 +240,17 @@ public sealed class EchoRuntime : IDisposable
         }
     }
 
+    private async Task ArmFollowerWithPreflightAsync()
+    {
+        if (this.followerSession is null)
+            throw new InvalidOperationException("Follower session is not initialized.");
+        PreflightReport preflight = this.stateReader.CapturePreflight();
+        this.LastPreflight = preflight;
+        LocalObservation observation = this.stateReader.Observe(includePreflightProbes: false);
+        StateReport report = observation.ToStateReport(LocalPhase.Armed, null, preflight.Checks);
+        await this.followerSession.ArmAsync(report).ConfigureAwait(false);
+    }
+
     public IReadOnlyList<LeaderPeerView> GetLeaderPeerViews()
     {
         if (this.role != EchoRole.Leader)
@@ -272,6 +285,9 @@ public sealed class EchoRuntime : IDisposable
             }
 
             bool isSelf = cid == self.ContentId;
+            IReadOnlyList<PreflightCheck> checks = isSelf
+                ? this.LastPreflight?.Checks ?? state?.PreflightChecks ?? []
+                : state?.PreflightChecks ?? [];
             views.Add(new LeaderPeerView(
                 cid,
                 peer.Name,
@@ -282,7 +298,9 @@ public sealed class EchoRuntime : IDisposable
                 state?.Phase == LocalPhase.Armed,
                 state?.Phase,
                 state?.Error,
-                new Dictionary<string, string>(peer.PluginVersions)));
+                new Dictionary<string, string>(peer.PluginVersions),
+                checks,
+                state?.LowestGearPercent ?? (isSelf ? this.LastObservation?.LowestGearPercent : null)));
         }
 
         return views;
@@ -309,7 +327,7 @@ public sealed class EchoRuntime : IDisposable
         this.selfPeer = peer;
         this.role = newRole;
         this.LastError = null;
-        this.LastPreflight = null;
+        this.LastPreflight = this.stateReader.CapturePreflight();
 
         try
         {
@@ -410,7 +428,7 @@ public sealed class EchoRuntime : IDisposable
             {
                 this.followerStopCompleted = false;
                 this.ResetLeavingTracking();
-                await this.followerSession.ArmAsync().ConfigureAwait(false);
+                await this.ArmFollowerWithPreflightAsync().ConfigureAwait(false);
                 this.log.Information("Echo follower armed.");
             }
             else if (this.followerSession.Phase == LocalPhase.Armed)
@@ -639,7 +657,7 @@ public sealed class EchoRuntime : IDisposable
             this.armRequested &&
             this.followerSession.Phase == LocalPhase.Connected)
         {
-            ExecuteSync(() => this.followerSession.ArmAsync(), "follower arm after Welcome");
+            ExecuteSync(() => this.ArmFollowerWithPreflightAsync(), "follower arm after Welcome");
         }
     }
 
@@ -875,7 +893,7 @@ public sealed class EchoRuntime : IDisposable
             }
         }
 
-        StateReport report = observation.ToStateReport(phase, error);
+        StateReport report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
         ExecuteSync(() => session.ReportSelfStateAsync(report), "leader self state");
 
         if (session.Phase == LeaderPhase.LeavingDuty)
@@ -893,7 +911,7 @@ public sealed class EchoRuntime : IDisposable
                 this.leaderForceCleanupAfterUtc = now.AddSeconds(2);
                 observation = this.stateReader.Observe(includePreflightProbes: false);
                 this.LastObservation = observation;
-                report = observation.ToStateReport(phase, error);
+                report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
                 ExecuteSync(() => session.ReportSelfStateAsync(report), "leader post-cleanup state");
             }
         }
@@ -909,7 +927,9 @@ public sealed class EchoRuntime : IDisposable
     private void PollFollower()
     {
         FollowerSession? session = this.followerSession;
-        if (session is null || session.SessionId is null || session.Phase == LocalPhase.Disconnected)
+        if (session is null ||
+            session.Phase == LocalPhase.Disconnected ||
+            (session.SessionId is null && session.Phase != LocalPhase.Armed))
             return;
 
         this.PollLocalRepair();
@@ -917,7 +937,7 @@ public sealed class EchoRuntime : IDisposable
         this.LastObservation = observation;
         LocalPhase phase = this.ComputeFollowerPhase(session, observation);
         string? error = phase == LocalPhase.Faulted ? (this.repairError ?? session.LatestReport?.Error) : null;
-        StateReport report = observation.ToStateReport(phase, error);
+        StateReport report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
         ExecuteSync(() => session.ReportStateAsync(report), "follower state report");
 
         if (phase == LocalPhase.Leaving)
@@ -936,7 +956,7 @@ public sealed class EchoRuntime : IDisposable
                 observation = this.stateReader.Observe(includePreflightProbes: false);
                 this.LastObservation = observation;
                 phase = this.ComputeFollowerPhase(session, observation);
-                report = observation.ToStateReport(phase, error);
+                report = observation.ToStateReport(phase, error, this.LastPreflight?.Checks);
                 ExecuteSync(() => session.ReportStateAsync(report), "follower post-cleanup state");
             }
         }
@@ -1208,7 +1228,7 @@ public sealed class EchoRuntime : IDisposable
         error ??= report.Passed ? null : report.FailureSummary;
 
         if (this.followerSession is { } session)
-            await session.ReportPreflightResultAsync(error is null, error).ConfigureAwait(false);
+            await session.ReportPreflightResultAsync(error is null, error, report.Checks).ConfigureAwait(false);
 
         if (error is not null)
             this.log.Warning($"Follower prepare failed: {error}");

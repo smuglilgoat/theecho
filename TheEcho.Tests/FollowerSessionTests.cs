@@ -324,6 +324,46 @@ public sealed class FollowerSessionTests
     }
 
     [Fact]
+    public async Task Arm_UsesProvidedReportWithPreflightChecks()
+    {
+        var (session, host) = Create();
+        await session.ReceiveAsync(new Message { Kind = MessageKind.Welcome });
+        host.SentToLeader.Clear();
+
+        await session.ArmAsync(new StateReport
+        {
+            Phase = LocalPhase.Armed,
+            PreflightChecks = [new PreflightCheck("autoduty", "AutoDuty", true, null)],
+            LowestGearPercent = 77.5,
+        });
+
+        Assert.Equal(LocalPhase.Armed, session.Phase);
+        Message report = Assert.Single(host.SentToLeader);
+        Assert.Equal(LocalPhase.Armed, report.State!.Phase);
+        Assert.Single(report.State.PreflightChecks);
+        Assert.Equal("autoduty", report.State.PreflightChecks[0].Id);
+        Assert.Equal(77.5, report.State.LowestGearPercent);
+    }
+
+    [Fact]
+    public async Task ReportPreflightResult_IncludesPreflightChecks()
+    {
+        var (session, host) = Create();
+        await ConfigureAsync(session);
+        host.SentToLeader.Clear();
+
+        await session.ReportPreflightResultAsync(
+            true,
+            null,
+            [new PreflightCheck("vnavmesh", "vnavmesh", true, null)]);
+
+        Message report = Assert.Single(host.SentToLeader);
+        Assert.Equal(LocalPhase.Ready, report.State!.Phase);
+        Assert.Single(report.State.PreflightChecks);
+        Assert.Equal("vnavmesh", report.State.PreflightChecks[0].Id);
+    }
+
+    [Fact]
     public async Task RepairCommand_TransitionsAndRequestsRepairAction()
     {
         var (session, host) = Create();

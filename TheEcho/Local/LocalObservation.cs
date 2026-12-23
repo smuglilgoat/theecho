@@ -46,6 +46,7 @@ public sealed class LocalObservation
 
     public AutoDutyConfigState AutoDutyConfig { get; init; } = new(false, false, AutoDutyConfigInspector.DefaultPipeName, null);
     public bool? AutoDutyPipePresent { get; init; }
+    public double? LowestGearPercent { get; init; }
     public Dictionary<string, string> PluginVersions { get; init; } = new();
 
     public bool InWorld => this.IsLoggedIn &&
@@ -54,7 +55,10 @@ public sealed class LocalObservation
                            !this.BetweenAreas &&
                            this.Territory != 1044;
 
-    public StateReport ToStateReport(LocalPhase phase, string? error = null) => new()
+    public StateReport ToStateReport(
+        LocalPhase phase,
+        string? error = null,
+        IReadOnlyList<PreflightCheck>? preflight = null) => new()
     {
         Phase = phase,
         Territory = this.Territory,
@@ -66,5 +70,7 @@ public sealed class LocalObservation
         PartyMemberCids = [.. this.PartyMemberCids],
         PartyLeaderCid = this.PartyLeaderCid,
         Error = error,
+        PreflightChecks = preflight is null ? [] : [.. preflight],
+        LowestGearPercent = this.LowestGearPercent,
     };
 }

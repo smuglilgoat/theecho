@@ -380,6 +380,10 @@ Phase 0 decisions are settled:
 - Optional failure-hardening validation matrix added to the live runbook
   (missed queue pop, follower disconnect mid-session, wipe/death once, repair
   failure no dark matter / bad NPC, UI scaling).
+- Post-v1 UI dashboard: two-column leader workspace (session setup left,
+  status/peers right), 4-client dependency matrix from preflight checks and
+  gear percentages propagated on state reports, failure/detail lines, and a
+  searchable repair NPC combo. 83 tests pass.
 
 ## Open questions blocking polish (not skeleton)
 

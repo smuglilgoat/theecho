@@ -126,6 +126,8 @@ public sealed class StateReport
     public string[] PartyMemberCids { get; set; } = [];
     public string? PartyLeaderCid { get; set; }
     public string? Error { get; set; }
+    public PreflightCheck[] PreflightChecks { get; set; } = [];
+    public double? LowestGearPercent { get; set; }
 }
 
 public sealed class Command

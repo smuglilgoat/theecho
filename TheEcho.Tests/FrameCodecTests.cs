@@ -41,6 +41,37 @@ public sealed class FrameCodecTests
     }
 
     [Fact]
+    public void EncodeDecode_RoundTripsStateReportPreflightAndGear()
+    {
+        var original = new Message
+        {
+            Kind = MessageKind.StateReport,
+            SenderCid = "f1",
+            SessionId = "s1",
+            State = new StateReport
+            {
+                Phase = LocalPhase.Armed,
+                PreflightChecks =
+                [
+                    new PreflightCheck("character", "Character loaded", true, "Name"),
+                    new PreflightCheck("vnavmesh", "vnavmesh loaded and mesh ready", false, "not ready"),
+                ],
+                LowestGearPercent = 42.5,
+            },
+        };
+
+        Message decoded = FrameCodec.Decode(FrameCodec.Encode(original));
+
+        Assert.NotNull(decoded.State);
+        Assert.Equal(2, decoded.State!.PreflightChecks.Length);
+        Assert.Equal("character", decoded.State.PreflightChecks[0].Id);
+        Assert.True(decoded.State.PreflightChecks[0].Ok);
+        Assert.False(decoded.State.PreflightChecks[1].Ok);
+        Assert.Equal("not ready", decoded.State.PreflightChecks[1].Detail);
+        Assert.Equal(42.5, decoded.State.LowestGearPercent);
+    }
+
+    [Fact]
     public async Task WriteReadAsync_StreamsMultipleFrames_ThenReturnsNullAtEof()
     {
         using var stream = new MemoryStream();

@@ -51,13 +51,14 @@ public sealed class FollowerSession
         Peer = this.self,
     };
 
-    public async Task ArmAsync(CancellationToken cancellationToken = default)
+    public async Task ArmAsync(StateReport? report = null, CancellationToken cancellationToken = default)
     {
         if (this.Phase is not (LocalPhase.Connected or LocalPhase.Stopped))
             throw new InvalidOperationException($"Cannot arm from phase {this.Phase}.");
 
-        this.Phase = LocalPhase.Armed;
-        await this.ReportStateAsync(new StateReport { Phase = LocalPhase.Armed }, cancellationToken).ConfigureAwait(false);
+        report ??= new StateReport { Phase = LocalPhase.Armed };
+        report.Phase = LocalPhase.Armed;
+        await this.ReportStateAsync(report, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task ReceiveAsync(Message message, CancellationToken cancellationToken = default)
@@ -100,12 +101,17 @@ public sealed class FollowerSession
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task ReportPreflightResultAsync(bool success, string? error = null, CancellationToken cancellationToken = default) =>
+    public Task ReportPreflightResultAsync(
+        bool success,
+        string? error = null,
+        IReadOnlyList<PreflightCheck>? checks = null,
+        CancellationToken cancellationToken = default) =>
         this.ReportStateAsync(new StateReport
         {
             Phase = success ? LocalPhase.Ready : LocalPhase.Faulted,
             Error = success ? null : error ?? "preflight failed",
             AutoDutyStopped = true,
+            PreflightChecks = checks is null ? [] : [.. checks],
         }, cancellationToken);
 
     private void ReceiveWelcome(Message message)

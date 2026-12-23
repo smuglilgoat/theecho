@@ -215,7 +215,7 @@ public sealed class RepairController
         }
     }
 
-    private static unsafe double? ReadLowestGearPercent()
+    public static unsafe double? ReadLowestGearPercent()
     {
         InventoryManager* manager = InventoryManager.Instance();
         if (manager == null)

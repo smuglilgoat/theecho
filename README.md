@@ -25,12 +25,16 @@ Dalamud. The release package is `TheEcho/bin/Release/TheEcho/latest.zip`
 
 1. On the three followers: open `/theecho`, choose **Become follower**, then
    press **Start follower (arm)**.
-2. On the leader: open `/theecho`, choose **Become leader**.
+2. On the leader: open `/theecho`, choose **Become leader**. The leader
+   dashboard shows session setup on the left and live status/peers on the
+   right, with a 4-client dependency matrix below (green `[OK]`, red `[FAIL]`,
+   `[?]` unknown/operator check); hover a cell for detail or press
+   **Refresh preflight**.
    - Choose the **AutoDuty path** (sent to all four clients).
    - Set **completed run(s) target**.
    - Optional: **Auto repair gear** (default ON), trigger `<= %`, and repair
-     location (`Self repair`, `Grand Company inn`, or an AutoDuty city repair
-     NPC). Echo checks before the first run and after every run.
+     location (`Self repair`, `Grand Company inn`, or searchable AutoDuty city
+     repair NPC list). Echo checks before the first run and after every run.
    - Optional: **Run completion notifications** (default ON) shows a Dalamud
      system notification after each run with the stop-condition state.
 3. Press **Start leader**. Echo forms the party, queues, starts AutoDuty on
@@ -76,7 +80,7 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
 v1 (1.0.0) is complete and live-validated on four clients: a 3-run loop
 completed cleanly, including follower path transfer, re-arm/reloop, auto
 repair checks and run completion notifications. Automated gate:
-`./scripts/verify.sh` passes with Debug/Release builds 0 warnings and 79
+`./scripts/verify.sh` passes with Debug/Release builds 0 warnings and 83
 tests.
 
 Known limitations:

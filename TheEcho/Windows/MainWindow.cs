@@ -4,6 +4,7 @@ using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Colors;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
@@ -16,6 +17,23 @@ namespace TheEcho.Windows;
 
 public sealed class MainWindow : Window, IDisposable
 {
+    private static readonly (string Label, string[] Ids, bool InfoOnDetail)[] DependencyRows =
+    [
+        ("Character loaded", ["character"], false),
+        ("In world / not in duty", ["world"], false),
+        ("Level 50+ / duty unlocked", ["level", "unlock"], false),
+        ("AutoDuty IPC ready", ["autoduty"], false),
+        ("AutoDuty stopped", ["autoduty-stopped"], false),
+        ("Praetorium path loaded", ["autoduty-path"], false),
+        ("Praetorium path file present", ["autoduty-path-file"], false),
+        ("AutoDuty config readable", ["autoduty-config"], false),
+        ("Multibox OFF (operator check)", ["autoduty-multibox"], true),
+        ("vnavmesh ready", ["vnavmesh"], false),
+        ("BossMod / Reborn", ["bossmod"], false),
+        ("Wrath IPC ready", ["wrathcombo"], false),
+        ("Wrath job ready", ["wrathcombo-job"], false),
+    ];
+
     private readonly EchoRuntime runtime;
     private readonly IPluginLog log;
     private string groupInput;
@@ -23,6 +41,7 @@ public sealed class MainWindow : Window, IDisposable
     private int lastKnownTargetRuns;
     private IReadOnlyList<string>? availablePaths;
     private IReadOnlyList<RepairNpcOption>? availableRepairNpcs;
+    private string repairNpcFilter = string.Empty;
     private string? actionError;
 
     public MainWindow(EchoRuntime runtime, IPluginLog log)
@@ -33,38 +52,33 @@ public sealed class MainWindow : Window, IDisposable
         this.groupInput = runtime.GroupName;
         this.runsInput = runtime.TargetRuns;
         this.lastKnownTargetRuns = runtime.TargetRuns;
-        this.Size = new Vector2(600, 700);
+        this.Size = new Vector2(960, 700);
         this.SizeCondition = ImGuiCond.FirstUseEver;
         this.SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(480, 360),
-            MaximumSize = new Vector2(1000, 900),
+            MinimumSize = new Vector2(760, 480),
+            MaximumSize = new Vector2(1500, 1000),
         };
     }
 
     public override void Draw()
     {
         if (this.runtime.Role == EchoRole.None)
+        {
             this.DrawRoleSelection();
+            this.DrawErrorBanner();
+        }
         else
         {
             this.DrawRoleHeader();
+            this.DrawErrorBanner();
             if (this.runtime.Role == EchoRole.Leader)
                 this.DrawLeaderView();
             else
                 this.DrawFollowerView();
         }
 
-        this.DrawPreflight();
-
-        if (!string.IsNullOrEmpty(this.actionError))
-        {
-            ImGui.Spacing();
-            ImGui.TextWrapped($"Action error: {this.actionError}");
-        }
-
-        if (!string.IsNullOrEmpty(this.runtime.LastError))
-            ImGui.TextWrapped($"Runtime error: {this.runtime.LastError}");
+        this.DrawPreflightPanel();
     }
 
     public void Dispose()
@@ -73,12 +87,15 @@ public sealed class MainWindow : Window, IDisposable
 
     private void DrawRoleSelection()
     {
-        ImGui.TextWrapped("Choose this client's role. Followers connect and press Start first; the leader presses Start last.");
+        ImGui.TextUnformatted("Choose this client's role.");
+        ImGui.TextWrapped("Followers connect and press Start first; the leader presses Start last.");
         ImGui.Spacing();
+        ImGui.TextUnformatted("Group name");
         ImGui.SetNextItemWidth(240 * ImGuiHelpers.GlobalScale);
-        ImGui.InputTextWithHint("##group", "Group name", ref this.groupInput, 32);
+        ImGui.InputTextWithHint("##group", "TheEcho", ref this.groupInput, 32);
         ImGui.SameLine();
-        ImGui.TextUnformatted("Group (letters, digits, - _)");
+        ImGui.TextDisabled("letters, digits, - _");
+        ImGui.Spacing();
         if (ImGui.Button("Become leader"))
             this.CallAction(() => this.runtime.SetRoleAsync(EchoRole.Leader, this.groupInput), "Set leader role");
         ImGui.SameLine();
@@ -89,22 +106,43 @@ public sealed class MainWindow : Window, IDisposable
     private void DrawRoleHeader()
     {
         ImGui.TextUnformatted($"Role: {this.runtime.Role}    Group: {this.runtime.GroupName}");
+        ImGui.SameLine();
         if (ImGui.Button("Change role"))
             this.CallAction(() => this.runtime.SetRoleAsync(EchoRole.None), "Clear role");
 
         ImGui.SameLine();
         if (this.runtime.Role == EchoRole.Leader)
         {
-            ImGui.TextUnformatted(this.runtime.LeaderListening
+            string status = this.runtime.LeaderListening
                 ? $"Listening — {this.runtime.ConnectedFollowerCount}/3 followers connected"
-                : "Listener not running");
+                : "Listener not running";
+            Vector4 color = this.runtime.LeaderListening ? ImGuiColors.SuccessForeground : ImGuiColors.WarningForeground;
+            ImGui.TextColored(color, status);
         }
         else
         {
             string leader = this.runtime.LeaderPeer?.Name ?? "(waiting for Welcome)";
-            ImGui.TextUnformatted(this.runtime.FollowerConnected
+            string status = this.runtime.FollowerConnected
                 ? $"Connected — leader: {leader}"
-                : "Waiting for leader...");
+                : "Waiting for leader...";
+            Vector4 color = this.runtime.FollowerConnected ? ImGuiColors.SuccessForeground : ImGuiColors.WarningForeground;
+            ImGui.TextColored(color, status);
+        }
+
+        ImGui.Separator();
+    }
+
+    private void DrawErrorBanner()
+    {
+        if (string.IsNullOrEmpty(this.actionError) && string.IsNullOrEmpty(this.runtime.LastError))
+            return;
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.ErrorForeground))
+        {
+            if (!string.IsNullOrEmpty(this.actionError))
+                ImGui.TextWrapped($"Action error: {this.actionError}");
+            if (!string.IsNullOrEmpty(this.runtime.LastError))
+                ImGui.TextWrapped($"Runtime error: {this.runtime.LastError}");
         }
 
         ImGui.Separator();
@@ -119,12 +157,43 @@ public sealed class MainWindow : Window, IDisposable
             this.lastKnownTargetRuns = this.runtime.TargetRuns;
         }
 
+        IReadOnlyList<LeaderPeerView> peers = this.runtime.GetLeaderPeerViews();
         bool idle = leader is null || leader.Phase == LeaderPhase.Idle;
+
+        using (var layout = ImRaii.Table(
+                   "leaderDashboard"u8,
+                   2,
+                   ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.SizingStretchProp))
+        {
+            if (layout)
+            {
+                ImGui.TableSetupColumn("Setup"u8, ImGuiTableColumnFlags.WidthFixed, 340f * ImGuiHelpers.GlobalScale);
+                ImGui.TableSetupColumn("Status"u8, ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                this.DrawSessionSetup(idle);
+                ImGui.TableNextColumn();
+                this.DrawSessionStatus(leader, idle, peers);
+            }
+        }
+
+        ImGui.Spacing();
+        this.DrawDependencyMatrix(peers);
+    }
+
+    private void DrawSessionSetup(bool idle)
+    {
+        ImGui.TextDisabled(idle ? "SESSION SETUP" : "SESSION SETUP (locked while session active)");
+        ImGui.Separator();
+
+        RepairSettings repair = this.runtime.CurrentRepairSettings;
         IReadOnlyList<string> paths = this.availablePaths ??= this.runtime.GetAvailablePraetoriumPaths();
-        string selectedPath = this.runtime.SelectedPathFileName;
+
         using (ImRaii.Disabled(!idle))
         {
-            ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+            ImGui.TextUnformatted("AutoDuty path (same on all four)");
+            string selectedPath = this.runtime.SelectedPathFileName;
+            ImGui.SetNextItemWidth(-1);
             if (ImGui.BeginCombo("##praetoriumPath", selectedPath))
             {
                 foreach (string path in paths)
@@ -139,10 +208,9 @@ public sealed class MainWindow : Window, IDisposable
                 ImGui.EndCombo();
             }
 
-            ImGui.SameLine();
-            ImGui.TextUnformatted("AutoDuty path (same on all four)");
-
-            ImGui.SetNextItemWidth(100 * ImGuiHelpers.GlobalScale);
+            ImGui.Spacing();
+            ImGui.TextUnformatted("Target completed runs");
+            ImGui.SetNextItemWidth(120 * ImGuiHelpers.GlobalScale);
             int value = this.runsInput;
             if (ImGui.InputInt("##targetRuns", ref value) && value != this.runsInput)
             {
@@ -153,89 +221,28 @@ public sealed class MainWindow : Window, IDisposable
                 this.lastKnownTargetRuns = this.runtime.TargetRuns;
             }
 
-            ImGui.SameLine();
-            ImGui.TextUnformatted("completed run(s) target");
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.TextUnformatted("Auto repair gear");
+            bool repairEnabled = repair.Enabled;
+            if (ImGui.Checkbox("Check before first run and after each run", ref repairEnabled))
+                this.UpdateRepairSettings(s => s.Enabled = repairEnabled, "Set auto repair");
+
+            ImGui.TextUnformatted($"Repair trigger: <= {repair.TriggerPercent}%");
+            ImGui.SetNextItemWidth(-1);
+            int trigger = repair.TriggerPercent;
+            if (ImGui.SliderInt("##repairTrigger", ref trigger, 0, 99, "<= %d%%"))
+                this.UpdateRepairSettings(s => s.TriggerPercent = trigger, "Set repair trigger");
+
+            ImGui.TextUnformatted("Repair location");
+            this.DrawRepairLocationCombo(repair);
         }
 
         if (this.runsInput < 1)
             this.runsInput = 1;
 
-        RepairSettings repair = this.runtime.CurrentRepairSettings;
-        using (ImRaii.Disabled(!idle))
-        {
-            bool repairEnabled = repair.Enabled;
-            if (ImGui.Checkbox("Auto repair gear", ref repairEnabled))
-                this.UpdateRepairSettings(s => s.Enabled = repairEnabled, "Set auto repair");
-
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(110 * ImGuiHelpers.GlobalScale);
-            int trigger = repair.TriggerPercent;
-            if (ImGui.SliderInt("##repairTrigger", ref trigger, 0, 99, "<= %d%%"))
-                this.UpdateRepairSettings(s => s.TriggerPercent = trigger, "Set repair trigger");
-
-            ImGui.SameLine();
-            ImGui.TextUnformatted("trigger (before first run and after each run)");
-
-            string selectedLocation = repair.RepairSelf
-                ? "Self repair"
-                : repair.RepairNpcDataId == 0
-                    ? "Grand Company inn"
-                    : $"{repair.RepairNpcName} ({this.FindRepairLocation(repair.RepairNpcDataId)})";
-            IReadOnlyList<RepairNpcOption> repairNpcs = this.availableRepairNpcs ??= this.runtime.GetAvailableRepairNpcs();
-            ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
-            if (ImGui.BeginCombo("##repairLocation", selectedLocation))
-            {
-                if (ImGui.Selectable("Self repair", repair.RepairSelf))
-                {
-                    this.UpdateRepairSettings(
-                        s =>
-                        {
-                            s.RepairSelf = true;
-                            s.RepairNpcDataId = 0;
-                            s.RepairNpcName = string.Empty;
-                        },
-                        "Set repair location");
-                }
-
-                bool innSelected = !repair.RepairSelf && repair.RepairNpcDataId == 0;
-                if (ImGui.Selectable("Grand Company inn", innSelected))
-                {
-                    this.UpdateRepairSettings(
-                        s =>
-                        {
-                            s.RepairSelf = false;
-                            s.RepairNpcDataId = 0;
-                            s.RepairNpcName = string.Empty;
-                        },
-                        "Set repair location");
-                }
-
-                foreach (RepairNpcOption npc in repairNpcs)
-                {
-                    bool selected = !repair.RepairSelf && repair.RepairNpcDataId == npc.DataId;
-                    if (ImGui.Selectable($"{npc.Name} — {npc.Location}", selected))
-                    {
-                        this.UpdateRepairSettings(
-                            s =>
-                            {
-                                s.RepairSelf = false;
-                                s.RepairNpcDataId = npc.DataId;
-                                s.RepairNpcName = npc.Name;
-                            },
-                            "Set repair location");
-                    }
-
-                    if (selected)
-                        ImGui.SetItemDefaultFocus();
-                }
-
-                ImGui.EndCombo();
-            }
-
-            ImGui.SameLine();
-            ImGui.TextUnformatted("repair location");
-        }
-
+        ImGui.Spacing();
+        ImGui.Separator();
         bool notifications = this.runtime.RunNotificationsEnabled;
         if (ImGui.Checkbox("Run completion notifications", ref notifications))
             this.CallAction(
@@ -245,15 +252,101 @@ public sealed class MainWindow : Window, IDisposable
                     return Task.CompletedTask;
                 },
                 "Set run notifications");
-        ImGui.SameLine();
-        ImGui.TextDisabled("system notification after each completed run");
+        ImGui.TextDisabled("Dalamud system notification after each completed run");
+    }
+
+    private void DrawRepairLocationCombo(RepairSettings repair)
+    {
+        string selectedLocation = repair.RepairSelf
+            ? "Self repair"
+            : repair.RepairNpcDataId == 0
+                ? "Grand Company inn"
+                : $"{repair.RepairNpcName} ({this.FindRepairLocation(repair.RepairNpcDataId)})";
+        IReadOnlyList<RepairNpcOption> repairNpcs = this.availableRepairNpcs ??= this.runtime.GetAvailableRepairNpcs();
+        ImGui.SetNextItemWidth(-1);
+        if (!ImGui.BeginCombo("##repairLocation", selectedLocation, ImGuiComboFlags.HeightLarge))
+            return;
+
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##repairNpcFilter", "Search repair NPC or city", ref this.repairNpcFilter, 64);
+        ImGui.Separator();
+
+        if (ImGui.Selectable("Self repair", repair.RepairSelf))
+        {
+            this.UpdateRepairSettings(
+                s =>
+                {
+                    s.RepairSelf = true;
+                    s.RepairNpcDataId = 0;
+                    s.RepairNpcName = string.Empty;
+                },
+                "Set repair location");
+        }
+
+        bool innSelected = !repair.RepairSelf && repair.RepairNpcDataId == 0;
+        if (ImGui.Selectable("Grand Company inn", innSelected))
+        {
+            this.UpdateRepairSettings(
+                s =>
+                {
+                    s.RepairSelf = false;
+                    s.RepairNpcDataId = 0;
+                    s.RepairNpcName = string.Empty;
+                },
+                "Set repair location");
+        }
+
+        string filter = this.repairNpcFilter.Trim();
+        bool anyMatch = false;
+        foreach (RepairNpcOption npc in repairNpcs)
+        {
+            if (filter.Length > 0 &&
+                !npc.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
+                !npc.Location.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            anyMatch = true;
+            bool selected = !repair.RepairSelf && repair.RepairNpcDataId == npc.DataId;
+            if (ImGui.Selectable($"{npc.Name} — {npc.Location}", selected))
+            {
+                this.UpdateRepairSettings(
+                    s =>
+                    {
+                        s.RepairSelf = false;
+                        s.RepairNpcDataId = npc.DataId;
+                        s.RepairNpcName = npc.Name;
+                    },
+                    "Set repair location");
+            }
+
+            if (selected)
+                ImGui.SetItemDefaultFocus();
+        }
+
+        if (!anyMatch && filter.Length > 0)
+            ImGui.TextDisabled("No repair NPC matches the filter.");
+
+        ImGui.EndCombo();
+    }
+
+    private void DrawSessionStatus(LeaderSession? leader, bool idle, IReadOnlyList<LeaderPeerView> peers)
+    {
+        ImGui.TextDisabled("SESSION STATUS");
+        ImGui.Separator();
 
         if (leader is not null)
         {
-            ImGui.TextUnformatted(
-                $"Phase: {leader.Phase}    Completed: {leader.CompletedRuns}/{this.runtime.TargetRuns}    Session: {leader.SessionId ?? "-"}");
+            ImGui.TextUnformatted($"Phase: {leader.Phase}");
+            ImGui.TextUnformatted($"Runs: {leader.CompletedRuns} / {this.runtime.TargetRuns}");
+            ImGui.TextUnformatted($"Session: {leader.SessionId ?? "-"}");
             if (leader.StopReason != StopReason.None)
-                ImGui.TextUnformatted($"Stop reason: {leader.StopReason}");
+                ImGui.TextColored(ImGuiColors.WarningForeground, $"Stop reason: {leader.StopReason}");
+        }
+        else
+        {
+            ImGui.TextDisabled("No session yet.");
         }
 
         if (this.runtime.LastSessionPhase is { } lastPhase)
@@ -264,10 +357,9 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.TextWrapped(line);
         }
 
-        IReadOnlyList<LeaderPeerView> peers = this.runtime.GetLeaderPeerViews();
+        ImGui.Spacing();
         int armedFollowers = peers.Count(v => !v.IsSelf && v.Connected && v.Armed);
         bool canStart = idle && armedFollowers == 3;
-
         using (ImRaii.Disabled(!canStart))
         {
             if (ImGui.Button("Start leader"))
@@ -281,14 +373,29 @@ public sealed class MainWindow : Window, IDisposable
                 this.CallAction(() => this.runtime.StopAsync(), "Stop session");
         }
 
-        ImGui.SameLine();
-        ImGui.TextDisabled($"{armedFollowers}/3 followers armed — followers press Start first");
+        string blocker = !idle
+            ? $"Session active ({leader?.Phase})"
+            : armedFollowers < 3
+                ? $"{armedFollowers}/3 followers armed — followers press Start first"
+                : this.runtime.LastPreflight is { Passed: false } preflight
+                    ? $"Local preflight failed: {preflight.FailureSummary}"
+                    : string.Empty;
+        if (!string.IsNullOrEmpty(blocker))
+            ImGui.TextWrapped(blocker);
 
+        ImGui.Spacing();
+        ImGui.TextDisabled("PEERS");
         this.DrawLeaderPeers(peers);
     }
 
     private void DrawLeaderPeers(IReadOnlyList<LeaderPeerView> peers)
     {
+        if (peers.Count == 0)
+        {
+            ImGui.TextDisabled("No peers connected.");
+            return;
+        }
+
         using var table = ImRaii.Table(
             "leaderPeers"u8,
             4,
@@ -297,9 +404,9 @@ public sealed class MainWindow : Window, IDisposable
             return;
 
         ImGui.TableSetupColumn("Member"u8, ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("Link"u8, ImGuiTableColumnFlags.WidthFixed, 80f * ImGuiHelpers.GlobalScale);
-        ImGui.TableSetupColumn("State"u8, ImGuiTableColumnFlags.WidthFixed, 110f * ImGuiHelpers.GlobalScale);
-        ImGui.TableSetupColumn("Details"u8, ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn("Link"u8, ImGuiTableColumnFlags.WidthFixed, 82f * ImGuiHelpers.GlobalScale);
+        ImGui.TableSetupColumn("State"u8, ImGuiTableColumnFlags.WidthFixed, 100f * ImGuiHelpers.GlobalScale);
+        ImGui.TableSetupColumn("Gear"u8, ImGuiTableColumnFlags.WidthFixed, 54f * ImGuiHelpers.GlobalScale);
         ImGui.TableHeadersRow();
 
         foreach (LeaderPeerView peer in peers)
@@ -308,6 +415,11 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.TableNextColumn();
             string world = string.IsNullOrEmpty(peer.WorldName) ? peer.WorldId.ToString() : peer.WorldName;
             ImGui.TextUnformatted($"{peer.Name}@{world}" + (peer.IsSelf ? " (you)" : string.Empty));
+            if (ImGui.IsItemHovered())
+            {
+                using (ImRaii.Tooltip())
+                    ImGui.TextWrapped(FormatPluginVersions(peer.PluginVersions));
+            }
 
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(peer.IsSelf ? "local" : peer.Connected ? "connected" : "offline");
@@ -316,17 +428,150 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.TextUnformatted(peer.Phase?.ToString() ?? (peer.IsSelf ? "ready" : "no report"));
 
             ImGui.TableNextColumn();
-            if (!string.IsNullOrEmpty(peer.Error))
-                ImGui.TextWrapped($"Error: {peer.Error}");
-            else
-                ImGui.TextWrapped(FormatPluginVersions(peer.PluginVersions));
+            ImGui.TextUnformatted(peer.LowestGearPercent is { } gear ? $"{gear:0}%" : "-");
         }
+
+        foreach (LeaderPeerView peer in peers)
+        {
+            if (!string.IsNullOrEmpty(peer.Error))
+            {
+                string label = peer.IsSelf ? "Leader" : peer.Name;
+                ImGui.TextColored(ImGuiColors.ErrorForeground, $"{label}: {peer.Error}");
+            }
+        }
+    }
+
+    private void DrawDependencyMatrix(IReadOnlyList<LeaderPeerView> peers)
+    {
+        ImGui.TextDisabled("DEPENDENCY MATRIX (ALL CLIENTS)");
+        if (peers.Count == 0)
+        {
+            ImGui.TextDisabled("No peers connected.");
+            return;
+        }
+
+        float rowHeight = ImGui.GetTextLineHeightWithSpacing();
+        float matrixHeight = Math.Min(DependencyRows.Length + 1, 10) * rowHeight + 8f;
+        using (var table = ImRaii.Table(
+                   "dependencyMatrix"u8,
+                   1 + peers.Count,
+                   ImGuiTableFlags.BordersOuter |
+                   ImGuiTableFlags.BordersInnerV |
+                   ImGuiTableFlags.RowBg |
+                   ImGuiTableFlags.SizingStretchProp |
+                   ImGuiTableFlags.ScrollX |
+                   ImGuiTableFlags.ScrollY,
+                   new Vector2(0, matrixHeight)))
+        {
+            if (table)
+            {
+                ImGui.TableSetupColumn("Check"u8, ImGuiTableColumnFlags.WidthStretch);
+                foreach (LeaderPeerView peer in peers)
+                {
+                    string label = peer.IsSelf ? "Leader" : peer.Name;
+                    ImGui.TableSetupColumn(
+                        label,
+                        ImGuiTableColumnFlags.WidthFixed,
+                        92f * ImGuiHelpers.GlobalScale);
+                }
+
+                ImGui.TableHeadersRow();
+                foreach ((string rowLabel, string[] ids, bool infoOnDetail) in DependencyRows)
+                {
+                    ImGui.TableNextRow();
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(rowLabel);
+                    foreach (LeaderPeerView peer in peers)
+                    {
+                        ImGui.TableNextColumn();
+                        DependencyCell cell = EvaluateDependencyCell(peer, ids, infoOnDetail);
+                        Vector4 color = cell.Color;
+                        ImGui.TextColored(color, cell.Marker);
+                        if (!string.IsNullOrEmpty(cell.Detail) && ImGui.IsItemHovered())
+                        {
+                            using (ImRaii.Tooltip())
+                                ImGui.TextWrapped(cell.Detail);
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (LeaderPeerView peer in peers)
+        {
+            string label = peer.IsSelf ? "Leader" : peer.Name;
+            if (peer.PreflightChecks.Count == 0)
+            {
+                string message = !peer.IsSelf && !peer.Connected
+                    ? $"{label}: offline"
+                    : $"{label}: no dependency checks reported — press Refresh preflight on that client.";
+                using (ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.WarningForeground))
+                    ImGui.TextWrapped(message);
+                continue;
+            }
+
+            foreach (PreflightCheck check in peer.PreflightChecks)
+            {
+                if (!check.Ok)
+                {
+                    string detail = string.IsNullOrEmpty(check.Detail) ? "failed" : check.Detail;
+                    using (ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.ErrorForeground))
+                        ImGui.TextWrapped($"{label}: {check.Label} — {detail}");
+                }
+                else if (check.Id == "autoduty-multibox" && !string.IsNullOrEmpty(check.Detail))
+                {
+                    using (ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.WarningForeground))
+                        ImGui.TextWrapped($"{label}: {check.Detail}");
+                }
+            }
+        }
+    }
+
+    private static DependencyCell EvaluateDependencyCell(LeaderPeerView peer, string[] ids, bool infoOnDetail)
+    {
+        if (!peer.IsSelf && !peer.Connected)
+            return new DependencyCell("[--]", ImGuiColors.DalamudGrey, "offline");
+        if (peer.PreflightChecks.Count == 0)
+            return new DependencyCell("[?]", ImGuiColors.WarningForeground, "no dependency checks reported");
+
+        PreflightCheck? failure = null;
+        string? infoDetail = null;
+        foreach (string id in ids)
+        {
+            PreflightCheck? found = null;
+            foreach (PreflightCheck check in peer.PreflightChecks)
+            {
+                if (check.Id != id)
+                    continue;
+                found = check;
+                break;
+            }
+
+            if (found is null)
+                return new DependencyCell("[?]", ImGuiColors.WarningForeground, $"missing check '{id}'");
+            if (!found.Ok && failure is null)
+                failure = found;
+            if (string.IsNullOrEmpty(infoDetail) && !string.IsNullOrEmpty(found.Detail))
+                infoDetail = $"{found.Label}: {found.Detail}";
+        }
+
+        if (failure is not null)
+        {
+            string detail = string.IsNullOrEmpty(failure.Detail) ? failure.Label : $"{failure.Label}: {failure.Detail}";
+            return new DependencyCell("[FAIL]", ImGuiColors.ErrorForeground, detail);
+        }
+
+        if (infoOnDetail && infoDetail is not null)
+            return new DependencyCell("[?]", ImGuiColors.WarningForeground, infoDetail);
+        return new DependencyCell("[OK]", ImGuiColors.SuccessForeground, infoDetail);
     }
 
     private void DrawFollowerView()
     {
         FollowerSession? follower = this.runtime.Follower;
         PeerInfo? leader = this.runtime.LeaderPeer;
+        ImGui.TextDisabled("FOLLOWER STATUS");
+        ImGui.Separator();
         ImGui.TextUnformatted($"Leader: {leader?.Name ?? "(waiting for Welcome)"}");
         ImGui.TextUnformatted(
             $"Phase: {this.runtime.FollowerPhase?.ToString() ?? "Disconnected"}    Session: {this.runtime.SessionId ?? "-"}");
@@ -334,11 +579,18 @@ public sealed class MainWindow : Window, IDisposable
         int target = follower?.Config?.TargetRuns ?? this.runtime.TargetRuns;
         int run = this.runtime.FollowerRunNumber;
         ImGui.TextUnformatted($"Run: {(run > 0 ? run.ToString() : "-")} / {target}");
-        ImGui.TextUnformatted(this.runtime.FollowerConnected ? "Connected to leader" : "Waiting for leader...");
+        Vector4 statusColor = this.runtime.FollowerConnected ? ImGuiColors.SuccessForeground : ImGuiColors.WarningForeground;
+        ImGui.TextColored(
+            statusColor,
+            this.runtime.FollowerConnected ? "Connected to leader" : "Waiting for leader...");
 
         if (!string.IsNullOrEmpty(follower?.LatestReport?.Error))
-            ImGui.TextWrapped($"State error: {follower.LatestReport.Error}");
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.ErrorForeground))
+                ImGui.TextWrapped($"State error: {follower.LatestReport.Error}");
+        }
 
+        ImGui.Spacing();
         if (ImGui.Button("Start follower (arm)"))
             this.CallAction(() => this.runtime.StartAsync(), "Start follower");
         ImGui.SameLine();
@@ -346,9 +598,10 @@ public sealed class MainWindow : Window, IDisposable
             this.CallAction(() => this.runtime.StopAsync(), "Stop follower");
     }
 
-    private void DrawPreflight()
+    private void DrawPreflightPanel()
     {
         ImGui.Separator();
+        ImGui.TextDisabled("PREFLIGHT (THIS CLIENT)");
         if (ImGui.Button("Refresh preflight"))
         {
             this.CallAction(
@@ -387,18 +640,25 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         ImGui.SameLine();
-        ImGui.TextUnformatted(report.Passed
-            ? "Preflight: PASS"
-            : $"Preflight: FAIL — {report.FailureSummary}");
+        Vector4 summaryColor = report.Passed ? ImGuiColors.SuccessForeground : ImGuiColors.ErrorForeground;
+        ImGui.TextColored(
+            summaryColor,
+            report.Passed ? "PASS" : $"FAIL — {report.FailureSummary}");
 
-        using var child = ImRaii.Child("preflightChecks"u8, new Vector2(0, 140 * ImGuiHelpers.GlobalScale), true);
+        if (!ImGui.CollapsingHeader("Preflight details"u8, ImGuiTreeNodeFlags.DefaultOpen))
+            return;
+
+        using var child = ImRaii.Child("preflightChecks"u8, new Vector2(0, 120 * ImGuiHelpers.GlobalScale), true);
         if (!child)
             return;
 
         foreach (PreflightCheck check in report.Checks)
         {
+            Vector4 markColor = check.Ok ? ImGuiColors.SuccessForeground : ImGuiColors.ErrorForeground;
+            ImGui.TextColored(markColor, check.Ok ? "[OK]" : "[FAIL]");
+            ImGui.SameLine();
             string detail = string.IsNullOrEmpty(check.Detail) ? string.Empty : $" — {check.Detail}";
-            ImGui.TextWrapped($"{(check.Ok ? "[OK]" : "[FAIL]")} {check.Label}{detail}");
+            ImGui.TextWrapped($"{check.Label}{detail}");
         }
     }
 
@@ -438,4 +698,6 @@ public sealed class MainWindow : Window, IDisposable
         string[] parts = keys.Where(versions.ContainsKey).Select(k => $"{k} {versions[k]}").ToArray();
         return parts.Length == 0 ? "no required plugins loaded" : string.Join("; ", parts);
     }
+
+    private readonly record struct DependencyCell(string Marker, Vector4 Color, string? Detail);
 }

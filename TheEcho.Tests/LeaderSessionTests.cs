@@ -339,6 +339,24 @@ public sealed class LeaderSessionTests
     }
 
     [Fact]
+    public async Task StateReport_PreflightChecksAndGear_PreservedInPeerState()
+    {
+        var rig = new Rig();
+        await rig.ConnectArmedAsync();
+        await rig.FollowerStateAsync("f1", new StateReport
+        {
+            Phase = LocalPhase.Armed,
+            PreflightChecks = [new PreflightCheck("autoduty", "AutoDuty", true, "ok")],
+            LowestGearPercent = 63.5,
+        });
+
+        StateReport stored = rig.Session.PeerStates["f1"];
+        Assert.Single(stored.PreflightChecks);
+        Assert.Equal("autoduty", stored.PreflightChecks[0].Id);
+        Assert.Equal(63.5, stored.LowestGearPercent);
+    }
+
+    [Fact]
     public async Task RepairEnabled_RunsBeforeFirstRunAndAfterRun_ThenStops()
     {
         var rig = new Rig(targetRuns: 1);

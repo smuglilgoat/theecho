@@ -168,6 +168,7 @@ public sealed class GameStateReader
             VnavmeshError = vnavmeshError,
             AutoDutyConfig = autoDutyConfig,
             AutoDutyPipePresent = autoDutyPipePresent,
+            LowestGearPercent = RepairController.ReadLowestGearPercent(),
             PluginVersions = this.GetPluginVersions(),
         };
     }

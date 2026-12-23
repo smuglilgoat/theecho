@@ -494,6 +494,8 @@ public sealed class LeaderSession
         PartyMemberCids = [.. report.PartyMemberCids],
         PartyLeaderCid = report.PartyLeaderCid,
         Error = report.Error,
+        PreflightChecks = [.. report.PreflightChecks],
+        LowestGearPercent = report.LowestGearPercent,
     };
 
     private static SessionConfig CloneConfig(SessionConfig config) => new()
