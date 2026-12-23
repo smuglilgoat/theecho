@@ -1,0 +1,203 @@
+# Phase 7 — live verification runbook
+
+Status: **automated gates passed**; live game-client verification **blocked**
+in this environment because there is no interactive FFXIV/Dalamud client to
+drive (the Windows client install on this machine was inspected read-only for
+configuration/path checks). Complete this runbook on a four-client machine and
+record results in the table at the bottom.
+
+## Automated gates (run 2026-12-23)
+
+```sh
+./scripts/verify.sh
+```
+
+Result:
+
+- `./scripts/dotnet.sh build TheEcho/TheEcho.csproj -v minimal` → 0 warnings,
+  0 errors.
+- `./scripts/dotnet.sh test TheEcho.Tests/TheEcho.Tests.csproj --nologo` →
+  Passed 72, Failed 0.
+- `./scripts/dotnet.sh build TheEcho/TheEcho.csproj -c Release -v minimal` →
+  packaged `TheEcho/bin/Release/TheEcho/latest.zip` containing
+  `TheEcho.dll`, `TheEcho.json`, `ECommons.dll`; manifest `InternalName=TheEcho`,
+  `Name=The Echo`, `DalamudApiLevel=15`.
+
+## Read-only installation checks already done
+
+- Installed Dalamud dev hooks commit `ccac3bfac84ca2538148ede23ff390c1bf1197e9`
+  is build **15.0.4.3** (2026-12-12), matching the Dalamud distribution pinned
+  in `Dockerfile` (15.0.4.3). API level 15.
+- AutoDuty config path resolved as
+  `pluginConfigs/AutoDuty/AutoDutyConfigV2.json` (matches
+  `AutoDutyConfigInspector.GetConfigPath`).
+- AutoDuty config structure checked: root keys include `profileData`,
+  `multibox`, `DefaultConfigName`, `charByCID`, `stats`; profile keys include
+  `Meta`, `DutyConfig`, `Loop`, `Overlay`, `Log`; `DutyConfig` has all keys The
+  Echo overrides (`OverridePartyValidation`, `AutoExitDuty`,
+  `OnlyExitWhenDutyDone`, `AutoManageRotationPluginState`,
+  `AutoManageBossModAISettings`, `RotationPlugin`, `W2WJobs`,
+  `Wrath.AutoSetupJobs`); `multibox` has `Host`/`PipeName`/transports.
+- **Current AutoDuty config has `multibox.Host = true` persisted** (MultiBox
+  itself is not serialized). The Echo's preflight will show the Host warning;
+  ensure AutoDuty's Multiboxing toggle is **off** in the AutoDuty window on all
+  clients and no `AutoDutyPipe` exists before starting. Do not leave AutoDuty
+  multibox configured on.
+- Current profile has `Meta.DutyModeEnum=Regular`, `Meta.LoopTimes=99`,
+  `DutyConfig.RotationPlugin=RotationSolverReborn`, `W2WJobs=Tanks`.
+  The Echo overrides these only for the session (in-memory
+  `PushConfigOverrides`: Regular, LoopTimes=1, W2WJobs=All,
+  RotationPlugin=All, etc.). Verify rotation behaves as expected with Wrath
+  Combo/BossMod on the test characters; `RotationPlugin=All` tries Wrath first
+  if ready/AutoSetupJobs succeeds.
+- `pluginConfigs/AutoDuty/paths/` contains several `(1044)` Praetorium paths
+  (`(1044) The Praetorium.json`, `(1044) The Praetorium_BLU.json`, W2W
+  variants). `AutoDuty.ContentHasPath(1044)` should be true.
+- Config folders exist for WrathCombo, BossMod, BossModReborn and vnavmesh.
+  Both BossMod and BossModReborn are installed; Echo's preflight detects the
+  loaded provider (shared `BossMod.*` IPC prefix).
+- Not verified: actual IPC method execution, addon callbacks, party-list
+  semantics and AutoDuty queue/navigation behavior — require a live client.
+
+## Preconditions (four-client machine)
+
+- Four game clients running (same machine), four characters logged in, same
+  world (v1 requirement), in world and not in a duty.
+- Characters level 50+, item level 42+, **The Praetorium unlocked**.
+- Required plugins loaded on all four clients:
+  - AutoDuty (active fork) with path `1044`;
+  - Wrath Combo (job auto-rotation ready, or AutoDuty `Wrath.AutoSetupJobs`
+    enabled);
+  - BossMod (or BossModReborn) and vnavmesh;
+  - The Echo (dev plugin or packaged build).
+- AutoDuty **Multiboxing is OFF** on every client. Check the AutoDuty config
+  tab; if `Host=true` is persisted, keep Multiboxing off in session. Ensure no
+  stray `AutoDutyPipe` exists.
+- All four clients use the same Echo group name (default `TheEcho`), and no
+  other leader is already listening on that pipe.
+- Note the game's current UI scale to test window scaling (100/150/200%).
+
+## 1 — Single-client UI/dev checks
+
+1. Load/reload The Echo; check `/xllog` for no errors on load, reload or unload.
+   Open `/theecho`; close and reopen the window; verify the window title/tab
+   `The Echo` draws with no ImGui scope imbalance.
+2. Click **Refresh preflight**. Expected: PASS list with no failures. Known
+   informational detail possible: AutoDuty Host=true warning and config file
+   absent vs present; fix any FAIL before continuing.
+   - Inspect each check: character/world/level/unlock, AutoDuty IPC/stopped/path,
+     config readable, multibox pipe, vnavmesh mesh ready, BossMod IPC,
+     WrathCombo IPC + job ready.
+   - Invalid group names (space/slash/too long) show an Action error, not a
+     crash.
+3. Role/UI checks:
+   - **Become leader** → role header shows listening and `0/3 followers
+     connected` (or expected count); **Change role** returns to role selection
+     and releases the pipe (restart leader succeeds).
+   - **Become follower** → header shows `Waiting for leader...`; start a second
+     leader on another client and verify it connects; duplicate leader on the
+     same pipe must show an action error, not crash.
+   - Target runs input is enabled only while leader session is Idle; entering
+     0/negative clamps/rejects to >=1.
+4. Command fallback still works: `/theecho status`, `/theecho preflight`,
+   `/theecho runs 3`, `/theecho leader|follower|off|start|stop`.
+
+## 2 — Pre-session multi-client checks (4 clients, before Start)
+
+1. Leader client: Become leader; open window; confirm listener active.
+2. Three followers: Become follower; verify `Connected — leader: <name>` and
+   leader window shows them in the peer table as connected.
+3. Followers click **Start follower (arm)**: leader table shows `Armed` for all
+   three and leader counters `3/3 followers armed`; **Start leader** becomes
+   enabled.
+4. Duplicate/full checks (optional): a fourth follower on the same group should
+   receive a Welcome error and not appear as an armed member; same CID duplicate
+   rejected. Disconnect one follower and verify leader marks it offline; when
+   reconnecting it must re-arm.
+
+## 3 — Full four-client happy path
+
+Recommended first run: `N = 1` target runs; second run: `N = 2` to verify
+reloop.
+
+1. Leader window: target `1`, preflight PASS, verify peer table shows all
+   three followers connected and Armed; Start leader enabled.
+2. Leader clicks **Start leader**. Watch:
+   - followers receive config; Prepare runs; preflight on each (if a follower
+     fails preflight, leader must abort with its name/error in Last session /
+     Action/Runtime error; fix and re-arm).
+   - party formation: leader sends invites; followers accept only the leader's
+     invite; unexpected parties are cleaned; peer states advance to Queuing
+     once all four are in the party with leader as party leader.
+   - AutoDuty queue starts from leader; followers click Commence on
+     `ContentsFinderConfirm`; all four enter territory `1044`.
+   - leader sends StartNavigation; followers run `AutoDuty.Run(1044,1,true)`;
+     all four report AutoDuty navigating; phase Navigating.
+   - wait for completion; all four DutyCompleted; AutoDuty leaves and stops;
+     phase LeavingDuty → Stopping (or Queuing for reloop).
+3. For `N=1`: all four stopped, leader Completed, `Last session: Completed;
+   runs: 1; stop: TargetReached`; all four AutoDuty stopped and out of duty.
+4. For `N=2`: after first run phase returns to Queuing and repeats; verify
+   completed count reaches 2 and stops. Party is kept (per decision); no
+   logout.
+5. After stop: verify AutoDuty overrides were popped/restored (AutoDuty config
+   file not left with Echo's session overrides; profile values reappear),
+   followers show Stopped/out of duty, leader can start a new batch after
+   followers re-arm.
+6. Check `/xllog` on all four clients for exceptions, IPC errors, addon
+   callback errors, and no stickiness of AutoDuty Stage/Stop.
+
+## 4 — Failure injection (do after happy path)
+
+| Scenario | How to inject | Expected |
+| --- | --- | --- |
+| Missing plugin / missing path | Disable vnavmesh or remove/rename a `(1044)` path on one client | Preflight FAIL naming check + detail; leader aborts/nothing starts; no crash |
+| AutoDuty multibox accidentally on | Toggle AutoDuty Multiboxing on one client (or create AutoDutyPipe) | Preflight pipe check FAIL or Host warning; session abort with clear error; turn off and recover |
+| Party invite ignored/declined | On one follower dismiss/decline the leader invite (or disable Echo briefly) | Leader retries with throttle; if not formed before Party timeout → Aborted with error; no partial queue |
+| Queue pop declined/missed | Follower closes ContentsFinderConfirm / ignore pop | Leader Queue timeout or follower not in duty → Aborted; leader AutoDuty stopped; re-arm and retry |
+| Follower StartNavigation fails | Temporarily block AutoDuty IPC / start AutoDuty manually before session | Follower reports Faulted/error; leader aborts and sends Stop to remaining; all cleanup |
+| Follower disconnect mid-run | Close/kill one follower client during Navigating/LeavingDuty | Leader detects disconnect, stops leader AutoDuty, broadcasts Stop to connected followers; disconnected client stops local AutoDuty on transport loss; error names follower |
+| Wipe/death once | Die/party wipe in Praetorium (or use a test pull) | AutoDuty DeathHelper revives/returns; run continues; repeated failure/timeout hits safety abort |
+| Target change while active | Try editing target runs input during Preparing/Navigating | Input disabled; `/theecho runs N` returns error; target unchanged until Idle |
+| Duplicate leader / duplicate follower | Start two leader roles on same pipe; connect same character CID twice | Second leader action error; duplicate Welcome error/rejection; no crash |
+| UI scaling | Set Dalamud UI scale 100/150/200%, open window | Table/preflight child/inputs remain readable/scoped; no clip or ImGui assertion |
+
+## 5 — Results record
+
+Fill after running on the four-client machine:
+
+| Date | Test | Client(s) | Result | Notes / log lines |
+| --- | --- | --- | --- | --- |
+| | Single-client load/reload/preflight | | | |
+| | Role selection/pipe/leader/follower | | | |
+| | 4-client pre-session arm/table | | | |
+| | Happy path N=1 | | | |
+| | Happy path N=2 reloop | | | |
+| | Stop cleanup/overrides restored | | | |
+| | Party invite failure/retry | | | |
+| | Queue pop failure/timeout | | | |
+| | Follower disconnect mid-run | | | |
+| | Wipe/death once | | | |
+| | UI scale 150/200% | | | |
+
+## Known limitations to watch during verification
+
+- No step-level AutoDuty sync: run-level gating only; watch for a lagging
+  follower at Praetorium walls/transitions. If it only starts late, Echo's
+  StartNavigation gating should cover it; if it diverges mid-path, report.
+- Leader may begin navigating slightly before followers finish loading
+  (AutoDuty starts on its own DutyStarted); note if this matters.
+- Addon callback indices / `InfoProxyPartyInvite` fields are pinned-source
+  derived; if invite/queue acceptance misbehaves, capture `/xllog` and the
+  addon names/state.
+- `/ad exitduty` fallback for stop/abort must be verified live; AutoDuty
+  command availability may differ from source.
+- `PushConfigOverrides` payload serialization over `object` IPC must be
+  verified live (if overrides don't apply, follower/leader preflight may still
+  pass while AutoDuty uses wrong profile values — inspect AutoDuty config/stage).
+- `IPartyList.PartyLeaderIndex`/self-inclusion semantics may differ from the
+  assumed mapping; party formation timeout/Last session error will reveal it.
+- Shared `pluginConfigs` writes: four processes share AutoDuty config; overrides
+  suppress saves while active, but verify no concurrent-write errors in logs.
+- Same-world only for v1; cross-world invite path is implemented as fallback
+  but untested.

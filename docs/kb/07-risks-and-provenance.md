@@ -171,6 +171,25 @@ no host `dotnet` install).
   manifest from csproj (`InternalName=TheEcho`, API 15). Orchestration code is
   not implemented yet.
 
+## Read-only installation checks (2026-12-23)
+
+The Windows-side XIVLauncher install was inspected read-only without launching
+the game:
+
+- Dalamud dev hooks commit `ccac3bfac84ca2538148ede23ff390c1bf1197e9` is build
+  `15.0.4.3` (2026-12-12), matching the pinned `latest.zip` (15.0.4.3) used in
+  the Docker build.
+- AutoDuty config exists at `pluginConfigs/AutoDuty/AutoDutyConfigV2.json`;
+  root/profile keys match the KB and all Echo override keys exist. Current
+  values checked: `Meta.DutyModeEnum=Regular`, `Meta.LoopTimes=99`,
+  `DutyConfig.RotationPlugin=RotationSolverReborn`, `W2WJobs=Tanks`,
+  `multibox.Host=true` (MultiBox absent/not serialized), paths include several
+  `(1044)` files. The persisted `Host=true` is why preflight warns; keep
+  AutoDuty Multiboxing off.
+- Config folders exist for `WrathCombo`, `BossMod`, `BossModReborn`, `vnavmesh`.
+- Live runbook and failure-injection checklist:
+  [echo-live-verification.md](../plans/echo-live-verification.md).
+
 ## Verification limits (what we could not check here)
 
 - No live FFXIV/Dalamud client; all game/IPC behavior is source-derived and

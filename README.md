@@ -53,4 +53,10 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
   gating, follower view (leader, phase, session, run/target mirror, state
   error), shared preflight checklist with Refresh button, action/runtime error
   lines. Commands remain as live-test fallback.
-- Live four-client verification (Phase 7) remains.
+- Phase 7 automation: `scripts/verify.sh` passes (Debug/Release build,
+  72 tests, release package/manifest checks) and
+  `docs/plans/echo-live-verification.md` is the four-client runbook. Live
+  game-client checks remain pending because this environment has no
+  interactive FFXIV/Dalamud client; read-only install/config checks were
+  recorded (Dalamud 15.0.4.3 matches Docker pin, AutoDuty config/paths/keys
+  confirmed, Host=true warning present).

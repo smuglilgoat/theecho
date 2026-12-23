@@ -342,6 +342,15 @@ Phase 0 decisions are settled:
   `WorldName`. Build succeeds 0 warnings; 72 tests pass. Live UI/client
   behavior (draw/reload, scaling, buttons, addon interactions) still needs a
   game client.
+- Phase 7 (automated gates + runbook complete; live blocked): `scripts/verify.sh`
+  runs Debug build (0 warnings), 72 tests, Release build, package content and
+  manifest checks; all passed. Runbook at
+  [echo-live-verification.md](echo-live-verification.md). Read-only install
+  inspection confirmed Dalamud 15.0.4.3 matches the Docker pin, AutoDuty
+  config path/override keys and `(1044)` paths exist, Wrath/BossMod/vnavmesh
+  config folders exist, and `multibox.Host=true` is persisted (documented
+  warning). Live client/four-client execution remains unperformed because no
+  interactive game client is available here.
 
 ## Open questions blocking polish (not skeleton)
 
