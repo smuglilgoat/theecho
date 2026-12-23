@@ -377,6 +377,9 @@ Phase 0 decisions are settled:
   79 tests, package/manifest checks); release artifacts under
   `TheEcho/bin/Release/TheEcho/`.
 - `assets/` live debug logs are ignored by git.
+- Optional failure-hardening validation matrix added to the live runbook
+  (missed queue pop, follower disconnect mid-session, wipe/death once, repair
+  failure no dark matter / bad NPC, UI scaling).
 
 ## Open questions blocking polish (not skeleton)
 

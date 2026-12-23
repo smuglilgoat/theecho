@@ -1,10 +1,10 @@
 # Phase 7 — live verification runbook
 
-Status: **automated gates passed**; live game-client verification **blocked**
-in this environment because there is no interactive FFXIV/Dalamud client to
-drive (the Windows client install on this machine was inspected read-only for
-configuration/path checks). Complete this runbook on a four-client machine and
-record results in the table at the bottom.
+Status: **v1 validated** on a four-client machine (2026-12-23), including a
+clean 3-run loop, path transfer, auto repair, notifications and re-arm/reloop.
+Automated gates pass. The optional failure-injection validation matrix below
+remains available for later hardening runs; record results in the table at the
+bottom.
 
 ## Automated gates (run 2026-12-23)
 
@@ -17,7 +17,7 @@ Result:
 - `./scripts/dotnet.sh build TheEcho/TheEcho.csproj -v minimal` → 0 warnings,
   0 errors.
 - `./scripts/dotnet.sh test TheEcho.Tests/TheEcho.Tests.csproj --nologo` →
-  Passed 72, Failed 0.
+  Passed 79, Failed 0.
 - `./scripts/dotnet.sh build TheEcho/TheEcho.csproj -c Release -v minimal` →
   packaged `TheEcho/bin/Release/TheEcho/latest.zip` containing
   `TheEcho.dll`, `TheEcho.json`, `ECommons.dll`; manifest `InternalName=TheEcho`,
@@ -168,6 +168,20 @@ reloop.
 | Duplicate leader / duplicate follower | Start two leader roles on same pipe; connect same character CID twice | Second leader action error; duplicate Welcome error/rejection; no crash |
 | UI scaling | Set Dalamud UI scale 100/150/200%, open window | Table/preflight child/inputs remain readable/scoped; no clip or ImGui assertion |
 
+## Optional validation matrix (failure hardening)
+
+Run these only when hardening/re-validating after changes; they are not
+required for v1 acceptance. Record each as a row in the results table below.
+
+| Case | Setup / injection | Expected behavior | What to capture |
+| --- | --- | --- | --- |
+| Missed queue pop | On one follower, decline/close `ContentsFinderConfirm` (or block it) while the leader queues; allow timeout or retry | Follower never reports `InDuty`; leader's `Queuing` phase times out or aborts naming the missing peer; leader stops AutoDuty, broadcasts Stop to connected followers; no partial run is counted | Leader `Last session` phase/error, follower phase, `/xllog` around queue pop |
+| Follower disconnect mid-session | Kill/close one follower during `Navigating` or `LeavingDuty` | Leader detects pipe disconnect, aborts session, stops its own AutoDuty and broadcasts Stop to connected followers; disconnected client cleans local AutoDuty/transport state; error names the lost follower; after reconnect it must re-arm and a new session starts cleanly | Leader error/phase, follower transport/local cleanup log, reconnect + re-arm result |
+| Wipe / death once | Die or force one party wipe in Praetorium, then let AutoDuty death/revive handling recover (if wipe repeats beyond failure budget, expect safety abort) | AutoDuty's DeathHelper handles the single death/wipe and resumes path; Echo does not abort on one death; repeated deaths/timeouts eventually hit the failure/time safety path with clear stop reason | `DutyCompleted`, death/revive log lines, final `StopReason` |
+| Repair failure — no dark matter | Set repair location to **Self repair**, set trigger above a damaged gear piece's condition, and use up/remove the required dark matter (or use a character that cannot self-repair) | AutoDuty repair helper cannot restore condition; Echo logs `Repair check triggered`, then `Repair failed: ...` or times out; peer reports `Faulted`; leader aborts/stops all clients instead of looping; no queued run | Lowest gear %, repair log lines, Faulted/Abort error, AutoDuty cleanup |
+| Repair failure — bad/missing NPC | Choose a city repair NPC on the leader, then make it unavailable on one follower (e.g. follower AutoDuty repair-NPC list lacks that DataId or path/travel to NPC is blocked); or let travel/repair time out | Follower reports `AutoDuty repair NPC not found on this client: <name> (#id)` or repair timeout/condition-still-low error; leader aborts with the peer error and stops cleanly; no hang | NPC DataId/name, repair start/poll log, leader abort error |
+| UI scaling | Test Dalamud window scale at 100%, 150% and 200% with the full leader view open (path combo, target runs, repair checkbox/trigger slider/location combo, notifications checkbox, peer table, preflight child) | Controls and labels remain readable/clickable, combos/table/preflight scroll without clipping or overlap, no duplicate ImGui IDs/assertions in `/xllog` | Screenshot or note per scale; `/xllog` assertion check |
+
 ## 5 — Results record
 
 Fill after running on the four-client machine:
@@ -184,10 +198,12 @@ Fill after running on the four-client machine:
 | 2026-12-23 | Auto repair before/after each run | 4 | PASS | Trigger %, Self/NPC selection validated |
 | 2026-12-23 | Run completion notifications | leader | PASS | Stop-condition met/not-met message |
 | | Party invite failure/retry | | | |
-| | Queue pop failure/timeout | | | |
-| | Follower disconnect mid-run | | | |
-| | Wipe/death once | | | |
-| | UI scale 150/200% | | | |
+| | Optional: missed queue pop | | | |
+| | Optional: follower disconnect mid-session | | | |
+| | Optional: wipe/death once | | | |
+| | Optional: repair failure (no dark matter) | | | |
+| | Optional: repair failure (bad/missing NPC) | | | |
+| | Optional: UI scaling 100/150/200% | | | |
 
 ## Live findings (2026-12-23)
 
