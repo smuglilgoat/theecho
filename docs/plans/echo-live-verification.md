@@ -174,12 +174,15 @@ Fill after running on the four-client machine:
 
 | Date | Test | Client(s) | Result | Notes / log lines |
 | --- | --- | --- | --- | --- |
-| | Single-client load/reload/preflight | | | |
-| | Role selection/pipe/leader/follower | | | |
-| | 4-client pre-session arm/table | | | |
-| | Happy path N=1 | | | |
-| | Happy path N=2 reloop | | | |
-| | Stop cleanup/overrides restored | | | |
+| 2026-12-23 | Single-client load/reload/preflight | | PASS | |
+| 2026-12-23 | Role selection/pipe/leader/follower | 4 | PASS | |
+| 2026-12-23 | 4-client pre-session arm/table | 4 | PASS | |
+| 2026-12-23 | Happy path N=1 | 4 | PASS | Completed + force exit verified |
+| 2026-12-23 | Happy path N=3 reloop | 4 | PASS | 3 consecutive runs, no hiccups; follower re-arm fix verified |
+| 2026-12-23 | Stop cleanup/overrides restored | 4 | PASS | |
+| 2026-12-23 | AutoDuty selected path transfer | 4 | PASS | Leader W2W path delivered to reset followers |
+| 2026-12-23 | Auto repair before/after each run | 4 | PASS | Trigger %, Self/NPC selection validated |
+| 2026-12-23 | Run completion notifications | leader | PASS | Stop-condition met/not-met message |
 | | Party invite failure/retry | | | |
 | | Queue pop failure/timeout | | | |
 | | Follower disconnect mid-run | | | |

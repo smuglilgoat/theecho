@@ -6,3 +6,4 @@ obj/
 *.sln.iml
 .idea/
 TestResults/
+assets/

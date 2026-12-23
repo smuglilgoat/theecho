@@ -2,15 +2,59 @@
 
 FFXIV Dalamud plugin that coordinates four game clients to farm **The
 Praetorium** with AutoDuty, Wrath Combo and BossMod: preflight/config, party
-formation, queue acceptance, synchronized navigation start, exit/reloop, and
-leader-configured stop conditions (N completed runs).
+formation, queue acceptance, synchronized navigation start, exit/reloop,
+leader-configured repair checks, and stop conditions (N completed runs).
+
+## Requirements
+
+- Four logged-in FFXIV clients on one machine, same-world party for v1.
+- Dalamud API 15 (validated against 15.0.4.3).
+- AutoDuty (its built-in multibox mode must stay **OFF**), Wrath Combo,
+  BossMod/Reborn and vnavmesh loaded on every client.
+- An AutoDuty Praetorium path file on the leader; Echo copies the selected
+  path file to followers if they do not have it.
+
+## Install
+
+Build or extract the release package into a Dalamud dev plugin folder (e.g.
+`%APPDATA%\XIVLauncher\devPlugins\TheEcho\`) and enable **The Echo** in
+Dalamud. The release package is `TheEcho/bin/Release/TheEcho/latest.zip`
+(contains `TheEcho.dll`, `TheEcho.json`, `ECommons.dll`).
+
+## Usage
+
+1. On the three followers: open `/theecho`, choose **Become follower**, then
+   press **Start follower (arm)**.
+2. On the leader: open `/theecho`, choose **Become leader**.
+   - Choose the **AutoDuty path** (sent to all four clients).
+   - Set **completed run(s) target**.
+   - Optional: **Auto repair gear** (default ON), trigger `<= %`, and repair
+     location (`Self repair`, `Grand Company inn`, or an AutoDuty city repair
+     NPC). Echo checks before the first run and after every run.
+   - Optional: **Run completion notifications** (default ON) shows a Dalamud
+     system notification after each run with the stop-condition state.
+3. Press **Start leader**. Echo forms the party, queues, starts AutoDuty on
+   all four, leaves duty after each run and requeues until the target is
+   reached.
+4. When the stop condition is met, Echo stops AutoDuty and leaves the duty;
+   the party stays and no client logs out. **Stop session** / **Emergency stop**
+   are available for manual abort.
+
+Commands: `/theecho` toggles the window; `/theecho preflight|leader|follower|off|runs N|start|stop|status`.
+
+Each completed run is logged on the leader as `Echo run completed: ...`.
+Repair checks log `Repair check passed` / `Repair check triggered` /
+`Repair completed`; path selection logs `Forced AutoDuty path selection ...`.
+Use `/xllog` (Debug level) when inspecting live behavior.
 
 ## Docs
 
 - [Knowledge base](docs/kb/README.md) — pinned sources, AutoDuty/Wrath/BossMod
-  contracts, known multibox defects, game APIs and design.
+  contracts, game APIs and design.
 - [Implementation plan](docs/plans/echo-implementation-plan.md) — phases,
-  architecture and verification steps.
+  architecture and decisions.
+- [Live verification runbook](docs/plans/echo-live-verification.md) — test
+  matrix, results and findings.
 
 ## Build
 
@@ -18,8 +62,8 @@ The build runs in Docker (`.NET 10 SDK` + pinned Dalamud dev libraries); the
 host does not need `dotnet` installed.
 
 ```sh
-./scripts/dotnet.sh                      # dotnet build TheEcho/TheEcho.csproj
-./scripts/dotnet.sh build TheEcho/TheEcho.csproj -c Release
+./scripts/verify.sh               # Debug/Release build, tests, package checks
+./scripts/dotnet.sh               # dotnet build TheEcho/TheEcho.csproj
 ./scripts/dotnet.sh test TheEcho.Tests/TheEcho.Tests.csproj
 ```
 
@@ -29,34 +73,19 @@ Release output is packaged under `TheEcho/bin/Release/TheEcho/`.
 
 ## Current state
 
-- Phase 1: plugin skeleton and build container (done).
-- Phase 2: pure protocol/session core in `TheEcho.Core` + tests in
-  `TheEcho.Tests` (done): frame codec, stop conditions, leader/follower
-  session state machines, in-memory transport happy-path test.
-- Phase 3: local layer in `TheEcho/Local` (done): AutoDuty IPC client, duty
-  event tracker, party/queue/leave addon actions, game-state observation and
-  per-instance preflight. `/theecho preflight` logs/shows the local report.
-- Phase 4: named-pipe transport in `TheEcho.Core/Sync` (done): pipe server
-  (FirstPipeInstance, max followers, Hello timeout, duplicate/full rejection,
-  heartbeat + stale detection, content-id routing), follower client
-  (reconnect/backoff, hello on every connect), `FrameworkPump` bridge.
-- Phase 5: `TheEcho/Sync/EchoRuntime` host wiring (done): leader/follower
-  session lifecycle, `ILeaderHost`/`IFollowerHost` adapters, framework pump
-  drain, 500ms state publish + leader tick, 200ms addon automation (party
-  invites/accept/leave, `ContentsFinderConfirm`), AutoDuty overrides/Run/Stop,
-  follow-up session recreation, `/theecho leader|follower|off|runs N|start|stop|status`
-  commands.
-- Phase 6: `MainWindow` UI (done): leader/follower role selection with group
-  name, connection/listening status, leader peer table (name@world, link,
-  state, plugin versions/errors), target-runs input, completed/phase/session
-  progress, last-session outcome, Start/Stop buttons with arming/follower
-  gating, follower view (leader, phase, session, run/target mirror, state
-  error), shared preflight checklist with Refresh button, action/runtime error
-  lines. Commands remain as live-test fallback.
-- Phase 7 automation: `scripts/verify.sh` passes (Debug/Release build,
-  72 tests, release package/manifest checks) and
-  `docs/plans/echo-live-verification.md` is the four-client runbook. Live
-  game-client checks remain pending because this environment has no
-  interactive FFXIV/Dalamud client; read-only install/config checks were
-  recorded (Dalamud 15.0.4.3 matches Docker pin, AutoDuty config/paths/keys
-  confirmed, Host=true warning present).
+v1 (1.0.0) is complete and live-validated on four clients: a 3-run loop
+completed cleanly, including follower path transfer, re-arm/reloop, auto
+repair checks and run completion notifications. Automated gate:
+`./scripts/verify.sh` passes with Debug/Release builds 0 warnings and 79
+tests.
+
+Known limitations:
+
+- AutoDuty path progress is synchronized at run/phase level, not per path
+  step.
+- Auto repair and path overrides use reflection against the installed
+  AutoDuty build (installed `0.0.0.409` API 15 fork); a missing NPC/helper or
+  unsupported AutoDuty version is reported and aborts rather than silently
+  desyncing.
+- Same-world party only; settings are in-memory per client (not persisted
+  across plugin reloads).

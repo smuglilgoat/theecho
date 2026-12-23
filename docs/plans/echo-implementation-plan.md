@@ -1,7 +1,7 @@
 # The Echo — implementation plan
 
-Status: proposed, 2026-12-23. Knowledge base: [docs/kb/README.md](../kb/README.md).
-No plugin code written yet.
+Status: v1 complete and live-validated (2026-12-23), release 1.0.0.
+Knowledge base: [docs/kb/README.md](../kb/README.md).
 
 ## Goal and acceptance check
 
@@ -342,10 +342,13 @@ Phase 0 decisions are settled:
   `WorldName`. Build succeeds 0 warnings; 72 tests pass. Live UI/client
   behavior (draw/reload, scaling, buttons, addon interactions) still needs a
   game client.
-- Phase 7 (automated gates + runbook complete; live blocked): `scripts/verify.sh`
-  runs Debug build (0 warnings), 72 tests, Release build, package content and
+- Phase 7 (automated gates + runbook complete; live validated): `scripts/verify.sh`
+  runs Debug build (0 warnings), tests, Release build, package content and
   manifest checks; all passed. Runbook at
-  [echo-live-verification.md](echo-live-verification.md). Read-only install
+  [echo-live-verification.md](echo-live-verification.md). Live four-client
+  validation on 2026-12-23 completed cleanly, including a perfect 3-run loop,
+  self/NPC auto repair before/after runs, trained-path transfer for reset
+  followers, re-arm/reloop and completion notifications. Read-only install
   inspection confirmed Dalamud 15.0.4.3 matches the Docker pin, AutoDuty
   config path/override keys and `(1044)` paths exist, Wrath/BossMod/vnavmesh
   config folders exist, and `multibox.Host=true` is persisted (documented
@@ -358,7 +361,25 @@ Phase 0 decisions are settled:
   Navigating/Leaving, and re-applies session overrides before every
   QueueRun/StartNavigation. Needs live confirmation on N=1 and N=2.
 
+## v1.0.0 closeout (2026-12-23)
+
+- Version bumped to `1.0.0` in `TheEcho/TheEcho.csproj`.
+- Added top-level README (requirements, install, usage, build, limitations).
+- Updated runbook with validated results and Feature additions:
+  - run completion system notification (togglable, includes stop-condition
+    met/not-met state);
+  - leader-window AutoDuty Praetorium path selector, file transfer to
+    followers and preflight check;
+  - auto repair check on all four clients before the first run and after
+    every run, with trigger % and Self / Grand Company inn / repair NPC
+    selection via AutoDuty `RepairHelper`.
+- Release gate: `./scripts/verify.sh` passes (Debug/Release builds 0 warnings,
+  79 tests, package/manifest checks); release artifacts under
+  `TheEcho/bin/Release/TheEcho/`.
+- `assets/` live debug logs are ignored by git.
+
 ## Open questions blocking polish (not skeleton)
 
-None blocking. Remaining operational inputs for live verification: access to
-a four-client test setup and game language/addon build details.
+None blocking. Remaining optional work is lifecycle/UX polish and later
+extensions (persisted settings, cross-world parties, failure-injection
+hardening), not required for v1.
